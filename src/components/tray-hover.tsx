@@ -56,31 +56,29 @@ export function TrayHoverApp() {
       ref={cardRef}
       role="tooltip"
       aria-label="CrossUsage"
-      className="inline-block w-[280px] max-h-[420px] overflow-y-auto rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg"
+      className="inline-block w-max max-h-[420px] max-w-[420px] overflow-y-auto rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg"
     >
       <div className="mb-2 text-xs font-medium text-muted-foreground">CrossUsage</div>
       {model.groups.length === 0 ? (
         <div className="text-sm text-muted-foreground">No usage yet</div>
       ) : (
-        <div className="flex flex-col gap-2.5">
+        <div className="grid w-max max-w-full grid-cols-[minmax(0,max-content)_max-content] gap-x-3 gap-y-0.5">
           {model.groups.map((group, index) => (
-            <section key={`${group.name}-${index}`}>
-              <div className="flex items-center gap-2 text-sm font-semibold">
+            <div key={`${group.name}-${index}`} className="contents">
+              <div className={`col-span-2 flex items-center gap-2 text-sm font-semibold ${index === 0 ? "" : "mt-2"}`}>
                 <span
                   className="size-2 shrink-0 rounded-full"
                   style={{ background: group.color ?? "var(--muted-foreground)" }}
                 />
                 {group.name}
               </div>
-              <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5">
-                {group.items.map((item) => (
-                  <div key={item.label} className="contents">
-                    <span className="text-xs text-muted-foreground">{item.label}</span>
-                    <span className="text-right text-xs tabular-nums">{item.caption}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
+              {group.items.map((item) => (
+                <div key={item.label} className="contents">
+                  <span className="min-w-0 break-words text-xs text-muted-foreground">{item.label}</span>
+                  <span className="whitespace-nowrap text-right text-xs tabular-nums">{item.caption}</span>
+                </div>
+              ))}
+            </div>
           ))}
         </div>
       )}
