@@ -4,14 +4,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 #[cfg(target_os = "windows")]
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 #[cfg(target_os = "windows")]
-use tauri::{PhysicalPosition, PhysicalSize, Rect};
+use tauri::{Manager, PhysicalPosition, PhysicalSize, Rect};
 
 const WINDOW_LABEL: &str = "trayhover";
 const DEFAULT_WIDTH: f64 = 280.0;
 const DEFAULT_HEIGHT: f64 = 160.0;
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
 const ICON_POINTER_PAD: i32 = 4;
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
 const POINTER_LEAVE_GRACE_MS: u64 = 280;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +49,7 @@ impl Default for TrayHoverModel {
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 struct HoverState {
     model: TrayHoverModel,
     width: f64,
@@ -57,6 +60,7 @@ struct HoverState {
     outside_since: Option<std::time::Instant>,
 }
 
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct IconAnchor {
     x: i32,
@@ -110,6 +114,8 @@ pub fn set_size(app: &AppHandle, width: f64, height: f64) {
     if let Some(anchor) = anchor {
         place(app, anchor);
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, anchor);
 }
 
 #[cfg(target_os = "windows")]
@@ -143,6 +149,7 @@ pub fn show_at(app: &AppHandle, rect: &Rect) {
     {
         let mut state = lock();
         if state.visible && state.anchor == Some(anchor) {
+            state.outside_since = None;
             return;
         }
         state.anchor = Some(anchor);
@@ -154,8 +161,19 @@ pub fn show_at(app: &AppHandle, rect: &Rect) {
 }
 
 #[cfg(target_os = "windows")]
+pub fn note_icon_left() {
+    let mut state = lock();
+    if state.visible {
+        state.outside_since.get_or_insert_with(std::time::Instant::now);
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub fn hide(app: &AppHandle) {
-    lock().visible = false;
+    let mut state = lock();
+    state.visible = false;
+    state.outside_since = None;
+    drop(state);
     hide_window(app);
 }
 
@@ -228,8 +246,11 @@ fn dismiss_if_pointer_left(app: &AppHandle) {
         return;
     }
     let since = *state.outside_since.get_or_insert(now);
-    let elapsed = now.checked_duration_since(since).unwrap_or(Duration::ZERO);
-    if elapsed < Duration::from_millis(POINTER_LEAVE_GRACE_MS) {
+    let elapsed_ms = now
+        .checked_duration_since(since)
+        .unwrap_or(Duration::ZERO)
+        .as_millis() as u64;
+    if !pointer_left_long_enough(false, false, elapsed_ms) {
         return;
     }
     state.visible = false;

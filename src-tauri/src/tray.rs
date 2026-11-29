@@ -495,7 +495,7 @@ pub fn create(app_handle: &AppHandle) -> tauri::Result<()> {
                     }
                     TrayIconEvent::Leave { .. } => {
                         #[cfg(target_os = "windows")]
-                        crate::tray_hover::hide(app_handle);
+                        crate::tray_hover::note_icon_left();
                     }
                     TrayIconEvent::Click {
                         button,
