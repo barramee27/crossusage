@@ -227,6 +227,12 @@ fn run_probe_with_account_timeout(
             }
             return error_output(plugin, "fireworks wrapper patch failed".to_string());
         }
+        if host_api::patch_agy_wrapper(&ctx).is_err() {
+            if deadline.has_elapsed() {
+                return error_output(plugin, timeout_message.clone());
+            }
+            return error_output(plugin, "agy wrapper patch failed".to_string());
+        }
         if host_api::patch_chromium_cookies_wrapper(&ctx).is_err() {
             if deadline.has_elapsed() {
                 return error_output(plugin, timeout_message.clone());

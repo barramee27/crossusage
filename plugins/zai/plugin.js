@@ -2,10 +2,15 @@
   const BASE_URL = "https://api.z.ai"
   const SUBSCRIPTION_URL = BASE_URL + "/api/biz/subscription/list"
   const QUOTA_URL = BASE_URL + "/api/monitor/usage/quota/limit"
+  const RESET_LIST_URL = BASE_URL + "/api/biz/customer-package-reset/list?targetType=PERSONAL"
   const PERIOD_MS = 5 * 60 * 60 * 1000
   const WEEK_MS = 7 * 24 * 60 * 60 * 1000
   const MONTH_MS = 30 * 24 * 60 * 60 * 1000
+  const RESET_CACHE_TTL_MS = 60 * 60 * 1000
   const ERR_INVALID_RESPONSE = "Usage response invalid. Try again later."
+  const ERR_NO_CODING_PLAN = "No active GLM Coding Plan. Subscribe at z.ai/subscribe to see usage."
+
+  let resetCache = null
 
   function loadApiKey(ctx) {
     const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
@@ -169,6 +174,15 @@
 
   function extractLimits(quota) {
     if (!quota || typeof quota !== "object") return null
+    if (quota.success === false) {
+      if (typeof quota.msg === "string" && quota.msg.toLowerCase().indexOf("coding plan") !== -1) {
+        throw ERR_NO_CODING_PLAN
+      }
+      if (Number(quota.code) === 401) {
+        throw "API key invalid. Check your Z.ai API key."
+      }
+      return null
+    }
     // Legacy: some payloads used a bare limits array at the root.
     if (Array.isArray(quota)) return quota
     if (quota.data !== undefined) {
@@ -181,6 +195,101 @@
     if (quota.limits === undefined) return null
     if (!Array.isArray(quota.limits)) return null
     return quota.limits
+  }
+
+  // Z.ai writes reset expiries as `YYYY-MM-DD HH:mm:ss` in UTC+8.
+  function parseUtcPlus8ExpiryMs(text) {
+    if (typeof text !== "string") return null
+    const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(text)
+    if (!m) return null
+    const year = Number(m[1])
+    const month = Number(m[2])
+    const day = Number(m[3])
+    const hour = Number(m[4])
+    const minute = Number(m[5])
+    const second = Number(m[6])
+    const utcPlus8Ms = Date.UTC(year, month - 1, day, hour, minute, second)
+    const check = new Date(utcPlus8Ms)
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() + 1 !== month ||
+      check.getUTCDate() !== day ||
+      check.getUTCHours() !== hour ||
+      check.getUTCMinutes() !== minute ||
+      check.getUTCSeconds() !== second
+    ) {
+      return null
+    }
+    return utcPlus8Ms - 8 * 60 * 60 * 1000
+  }
+
+  function parseResetList(data) {
+    if (!data || typeof data !== "object" || data.success === false) return null
+    if (!data.data || typeof data.data !== "object" || Array.isArray(data.data)) return null
+    const keys = [
+      { key: "fiveHourResets", window: "session" },
+      { key: "weekResets", window: "weekly" },
+    ]
+    const resets = []
+    for (let i = 0; i < keys.length; i += 1) {
+      const records = data.data[keys[i].key]
+      if (records === undefined) continue
+      if (!Array.isArray(records)) return null
+      for (let j = 0; j < records.length; j += 1) {
+        const record = records[j]
+        if (!record || typeof record !== "object") return null
+        if (record.available !== true) continue
+        const expiresAtMs = parseUtcPlus8ExpiryMs(record.expireTime)
+        const recordId = typeof record.recordId === "number" && Number.isFinite(record.recordId) ? record.recordId : null
+        const grantType = typeof record.grantType === "string" && record.grantType ? record.grantType : null
+        if (expiresAtMs === null || recordId === null || !grantType) return null
+        resets.push({
+          window: keys[i].window,
+          recordId: recordId,
+          expiresAtMs: expiresAtMs,
+        })
+      }
+    }
+    resets.sort(function (a, b) {
+      return a.expiresAtMs - b.expiresAtMs || a.recordId - b.recordId
+    })
+    return resets
+  }
+
+  function fetchRateLimitResets(ctx, apiKey) {
+    const nowMs = Date.parse(ctx.nowIso)
+    const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+    if (
+      resetCache &&
+      resetCache.apiKey === apiKey &&
+      effectiveNowMs - resetCache.fetchedAtMs >= 0 &&
+      effectiveNowMs - resetCache.fetchedAtMs < RESET_CACHE_TTL_MS
+    ) {
+      return resetCache.resets
+        ? resetCache.resets.filter(function (r) { return r.expiresAtMs > effectiveNowMs })
+        : null
+    }
+
+    let resets = null
+    try {
+      const resp = ctx.util.request({
+        method: "GET",
+        url: RESET_LIST_URL,
+        headers: {
+          Authorization: "Bearer " + apiKey,
+          Accept: "application/json",
+        },
+        timeoutMs: 10000,
+      })
+      if (resp && resp.status >= 200 && resp.status < 300) {
+        resets = parseResetList(ctx.util.tryParseJson(resp.bodyText))
+      }
+    } catch (e) {
+      ctx.host.log.warn("reset list request exception: " + String(e))
+    }
+
+    resetCache = { apiKey: apiKey, fetchedAtMs: effectiveNowMs, resets: resets }
+    return resets ? resets.filter(function (r) { return r.expiresAtMs > effectiveNowMs }) : null
   }
 
   function probe(ctx) {
@@ -217,6 +326,25 @@
     const timeLimit = findLimit(limits, "TIME_LIMIT")
     if (timeLimit) {
       lines.push(mapWebSearches(ctx, timeLimit))
+    }
+
+    const rateLimitResets = fetchRateLimitResets(ctx, apiKey)
+    if (rateLimitResets && rateLimitResets.length > 0) {
+      let sessionCount = 0
+      let weeklyCount = 0
+      for (let i = 0; i < rateLimitResets.length; i += 1) {
+        if (rateLimitResets[i].window === "session") sessionCount += 1
+        else if (rateLimitResets[i].window === "weekly") weeklyCount += 1
+      }
+      const parts = []
+      if (sessionCount > 0) parts.push(sessionCount + " Session")
+      if (weeklyCount > 0) parts.push(weeklyCount + " Weekly")
+      lines.push(ctx.line.text({
+        label: "Rate Limit Resets",
+        value: rateLimitResets.length + " available",
+        subtitle: parts.length > 0 ? parts.join(" · ") : undefined,
+        resetCreditExpiries: rateLimitResets.map(function (r) { return new Date(r.expiresAtMs).toISOString() }),
+      }))
     }
 
     if (lines.length === 0) {

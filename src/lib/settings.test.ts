@@ -311,9 +311,9 @@ describe("settings", () => {
       plugins,
     )
     expect(normalized.trayLines).toEqual({
-      antigravity: ["Session", "Session — Claude and GPT Models"],
-      "antigravity-cli": ["Session", "Session — Claude and GPT Models"],
-      "antigravity:work": ["Session", "Session — Claude and GPT Models"],
+      antigravity: ["Session", "Other 5h"],
+      "antigravity-cli": ["Session", "Other 5h"],
+      "antigravity:work": ["Session", "Other 5h"],
       "antigravity-ide": ["Gemini Pro", "Claude"],
     })
   })
@@ -343,9 +343,9 @@ describe("settings", () => {
       plugins,
     )
     expect(normalized.trayLines).toEqual({
-      cursor: ["Cursor Models", "Other Models", "Total usage"],
+      cursor: ["Build Models", "Other Models", "Total usage"],
       "cursor-nightly": ["Other Models"],
-      "cursor:work": ["Cursor Models"],
+      "cursor:work": ["Build Models"],
       "cursor-nightly:dev": ["Other Models", "Credits"],
       claude: ["Auto usage"],
     })

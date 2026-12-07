@@ -483,8 +483,9 @@
   var SUMMARY_BUCKETS = [
     { bucketId: "gemini-5h", label: "Session", periodMs: QUOTA_PERIOD_MS },
     { bucketId: "gemini-weekly", label: "Weekly", periodMs: QUOTA_WEEKLY_MS },
-    { bucketId: "3p-5h", label: "Session \u2014 Claude and GPT Models", periodMs: QUOTA_PERIOD_MS },
-    { bucketId: "3p-weekly", label: "Weekly \u2014 Claude and GPT Models", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "gemini-argon-wtu-weekly", label: "Argon Weekly", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "3p-5h", label: "Other 5h", periodMs: QUOTA_PERIOD_MS },
+    { bucketId: "3p-weekly", label: "Other Weekly", periodMs: QUOTA_WEEKLY_MS },
   ]
 
   function modelLine(ctx, label, remainingFraction, resetTime, periodMs) {

@@ -663,8 +663,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Other 5h",
+      "Other Weekly",
     ])
     expect(result.lines.map((line) => line.used)).toEqual([12, 2, 0, 0])
     expect(result.lines.map((line) => line.color)).toEqual(["#4285F4", "#4285F4", "#4285F4", "#4285F4"])
@@ -811,8 +811,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Other 5h",
+      "Other Weekly",
     ])
   })
 
@@ -1968,8 +1968,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((l) => l.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Other 5h",
+      "Other Weekly",
     ])
   })
 })

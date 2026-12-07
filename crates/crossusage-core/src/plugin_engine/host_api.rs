@@ -734,6 +734,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_grok_logs(ctx, &host, deadline)?;
     inject_cursor_usage_export(ctx, &host, account, deadline)?;
     inject_fireworks(ctx, &host, base_plugin_id)?;
+    inject_agy(ctx, &host, base_plugin_id)?;
 
     probe_ctx.set("host", host)?;
     globals.set("__openusage_ctx", probe_ctx)?;
@@ -2871,6 +2872,160 @@ pub fn patch_fireworks_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> 
     )
 }
 
+const AGY_USAGE_TIMEOUT_SECS: u64 = 15;
+const AGY_USAGE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn agy_runner_candidates() -> Vec<String> {
+    let mut candidates = vec!["agy".to_string()];
+    #[cfg(not(target_os = "windows"))]
+    {
+        candidates.push("/opt/homebrew/bin/agy".to_string());
+        candidates.push("/usr/local/bin/agy".to_string());
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local/bin/agy").to_string_lossy().to_string());
+            candidates.push(home.join(".antigravity/bin/agy").to_string_lossy().to_string());
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        candidates.push("agy.exe".to_string());
+        candidates.push("agy.cmd".to_string());
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local_app_data);
+            candidates.push(
+                base.join("Programs/Antigravity/bin/agy.cmd")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+            candidates.push(
+                base.join("Programs/Antigravity/bin/agy.exe")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+    }
+    candidates
+}
+
+fn resolve_agy_runner() -> Option<String> {
+    for candidate in agy_runner_candidates() {
+        let mut cmd = Command::new(&candidate);
+        cmd.arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if cmd.status().map(|s| s.success()).unwrap_or(false) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn classify_agy_usage_error(stderr: &str) -> &'static str {
+    let lower = stderr.to_lowercase();
+    if lower.contains("unexpected argument \"usage\"")
+        || lower.contains("unknown command \"usage\"")
+        || lower.contains("unrecognized subcommand")
+    {
+        "unsupported"
+    } else if lower.contains("please sign in to view account usage")
+        || lower.contains("not logged in")
+        || lower.contains("sign in")
+    {
+        "not_signed_in"
+    } else {
+        "runner_failed"
+    }
+}
+
+fn run_agy_usage(plugin_id: &str) -> serde_json::Value {
+    if plugin_id != "antigravity-cli" && plugin_id != "antigravity" {
+        return serde_json::json!({ "status": "runner_failed" });
+    }
+    let Some(program) = resolve_agy_runner() else {
+        return serde_json::json!({ "status": "not_found" });
+    };
+
+    let mut command = Command::new(&program);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .args(["usage", "--json"]);
+
+    match run_fireworks_billing_export_timeout(
+        &mut command,
+        plugin_id,
+        std::time::Duration::from_secs(AGY_USAGE_TIMEOUT_SECS),
+    ) {
+        Ok(output) if output.status.success() => {
+            if output.stdout.len() > AGY_USAGE_MAX_BYTES {
+                log::warn!("[plugin:{}] agy usage output exceeded 4 MiB cap", plugin_id);
+                return serde_json::json!({ "status": "runner_failed" });
+            }
+            match serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+                Ok(data) => serde_json::json!({ "status": "ok", "data": data }),
+                Err(err) => {
+                    log::warn!("[plugin:{}] agy usage returned invalid JSON: {}", plugin_id, err);
+                    serde_json::json!({ "status": "runner_failed" })
+                }
+            }
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let status = classify_agy_usage_error(&stderr);
+            log::info!(
+                "[plugin:{}] agy usage --json exited non-zero (status={}): {}",
+                plugin_id,
+                status,
+                redact_log_message(stderr.lines().next().unwrap_or("").trim())
+            );
+            serde_json::json!({ "status": status })
+        }
+        Err(status) => serde_json::json!({ "status": status }),
+    }
+}
+
+fn inject_agy<'js>(
+    ctx: &Ctx<'js>,
+    host: &Object<'js>,
+    plugin_id: &str,
+) -> rquickjs::Result<()> {
+    let agy_obj = Object::new(ctx.clone())?;
+    let pid = plugin_id.to_string();
+
+    agy_obj.set(
+        "_usageRaw",
+        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>| -> rquickjs::Result<String> {
+            Ok(run_agy_usage(&pid).to_string())
+        })?,
+    )?;
+
+    host.set("agy", agy_obj)?;
+    Ok(())
+}
+
+pub fn patch_agy_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
+    ctx.eval::<(), _>(
+        r#"
+        (function() {
+            var rawFn = __openusage_ctx.host.agy._usageRaw;
+            __openusage_ctx.host.agy.usage = function() {
+                var result = rawFn();
+                try {
+                    var parsed = JSON.parse(result);
+                    if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
+                        return parsed;
+                    }
+                } catch (e) {}
+                return { status: "runner_failed" };
+            };
+        })();
+        "#
+        .as_bytes(),
+    )
+}
+
 fn inject_keychain<'js>(
     ctx: &Ctx<'js>,
     host: &Object<'js>,
@@ -4523,6 +4678,43 @@ mod tests {
         assert!(
             redacted.contains("claude_max"),
             "organization_type should stay visible, got: {redacted}"
+        );
+    }
+
+    #[test]
+    fn redact_body_redacts_ollama_account_email_and_openrouter_keys() {
+        let ollama = r#"{"ID":"u1","Email":"free@example.com","Name":"free","Plan":"free"}"#;
+        let redacted_ollama = redact_body(ollama);
+        assert!(
+            !redacted_ollama.contains("free@example.com"),
+            "Ollama Email should be redacted, got: {redacted_ollama}"
+        );
+
+        let openrouter = r#"{"data":[{"name":"Production Key","label":"sk-or-v1-1234567890abcdef","usage_daily":1.5}]}"#;
+        let redacted_or = redact_body(openrouter);
+        assert!(
+            !redacted_or.contains("Production Key"),
+            "OpenRouter key name should be redacted, got: {redacted_or}"
+        );
+        assert!(
+            !redacted_or.contains("sk-or-v1-1234567890abcdef"),
+            "OpenRouter key prefix should be redacted, got: {redacted_or}"
+        );
+    }
+
+    #[test]
+    fn classify_agy_usage_error_maps_known_stderr_patterns() {
+        assert_eq!(
+            classify_agy_usage_error("error: unexpected argument \"usage\" found"),
+            "unsupported"
+        );
+        assert_eq!(
+            classify_agy_usage_error("Please sign in to view account usage."),
+            "not_signed_in"
+        );
+        assert_eq!(
+            classify_agy_usage_error("network timeout"),
+            "runner_failed"
         );
     }
 

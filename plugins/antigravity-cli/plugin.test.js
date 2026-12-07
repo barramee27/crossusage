@@ -91,8 +91,8 @@ describe("antigravity-cli plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Other 5h",
+      "Other Weekly",
     ])
     expect(result.lines.map((line) => line.used)).toEqual([12, 2, 0, 0])
     expect(result.lines.map((line) => line.color)).toEqual(["#4285F4", "#4285F4", "#4285F4", "#4285F4"])
@@ -114,8 +114,8 @@ describe("antigravity-cli plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Other 5h",
+      "Other Weekly",
     ])
     expect(ctx.host.http.request.mock.calls.map(([opts]) => opts.url)).toEqual([
       RETRIEVE_QUOTA_SUMMARY_URL,
@@ -509,8 +509,110 @@ describe("antigravity-cli plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Other 5h",
+      "Other Weekly",
     ])
+  })
+
+  it("prefers official `agy usage --json` output with Argon Weekly and ignores epoch resets (#1767, #1778)", async () => {
+    const ctx = makeCtx()
+    ctx.host.agy = {
+      usage: vi.fn().mockReturnValue({
+        status: "ok",
+        data: {
+          status: "SUCCESS",
+          command: {
+            name: "usage",
+            data: {
+              groups: [
+                {
+                  buckets: [
+                    {
+                      id: "gemini-5h",
+                      window: "5h",
+                      remaining_fraction: 0.75,
+                      reset_time: "2026-12-08T05:00:00Z",
+                    },
+                    {
+                      id: "gemini-weekly",
+                      window: "weekly",
+                      remaining_fraction: 1,
+                      reset_time: "1970-01-01T00:00:00Z",
+                    },
+                    {
+                      id: "gemini-argon-wtu-weekly",
+                      window: "weekly",
+                      remaining_fraction: 0.6,
+                      reset_time: "2026-12-14T00:00:00Z",
+                    },
+                    {
+                      id: "3p-5h",
+                      window: "5h",
+                      remaining_fraction: 0.4,
+                      reset_time: "2026-12-08T04:00:00Z",
+                    },
+                    {
+                      id: "3p-weekly",
+                      window: "weekly",
+                      disabled: true,
+                      remaining_fraction: 0.1,
+                      reset_time: "2026-12-14T00:00:00Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      }),
+    }
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(ctx.host.agy.usage).toHaveBeenCalledTimes(1)
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(result.lines.map((line) => line.label)).toEqual([
+      "Session",
+      "Weekly",
+      "Argon Weekly",
+      "Other 5h",
+    ])
+    expect(result.lines.find((l) => l.label === "Session")).toMatchObject({
+      used: 25,
+      resetsAt: "2026-12-08T05:00:00.000Z",
+    })
+    expect(result.lines.find((l) => l.label === "Weekly").resetsAt).toBeUndefined()
+    expect(result.lines.find((l) => l.label === "Argon Weekly")).toMatchObject({
+      used: 40,
+      resetsAt: "2026-12-14T00:00:00.000Z",
+    })
+  })
+
+  it("falls back to keychain quota summary when `agy usage --json` is not found", async () => {
+    const ctx = makeCtx()
+    ctx.host.agy = {
+      usage: vi.fn().mockReturnValue({ status: "not_found" }),
+    }
+    setKeychain(ctx, "Bearer raw-token")
+    mockResponses(ctx, {
+      [RETRIEVE_QUOTA_SUMMARY_URL]: () =>
+        json(200, {
+          response: {
+            groups: [
+              {
+                buckets: [
+                  { bucketId: "gemini-5h", remainingFraction: 0.8, resetTime: "2026-12-08T05:00:00Z" },
+                  { bucketId: "gemini-argon-wtu-weekly", remainingFraction: 0.5, resetTime: "2026-12-14T00:00:00Z" },
+                ],
+              },
+            ],
+          },
+        }),
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(ctx.host.agy.usage).toHaveBeenCalledTimes(1)
+    expect(result.lines.map((line) => line.label)).toEqual(["Session", "Argon Weekly"])
   })
 })

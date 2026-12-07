@@ -629,7 +629,7 @@ describe("claude plugin", () => {
 
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
-    expect(result.plan).toBe("Max 20x")
+    expect(result.plan).toBe("Ultra")
     expect(usageRequestCount(ctx)).toBe(1)
     expect(profileRequestCount(ctx)).toBe(1)
 
@@ -721,8 +721,9 @@ describe("claude plugin", () => {
       expect(result.plan).toBe(expectedPlan)
     }
 
-    await runCase("claude_max_subscription_20x", "Max 20x")
-    await runCase("claude_max_subscription_5x", "Max 5x")
+    await runCase("claude_max_subscription_20x", "Ultra")
+    await runCase("claude_max_subscription_5x", "Max")
+    await runCase("default_claude_ultra", "Ultra")
   })
 
   it("omits resetsAt when resets_at is missing", async () => {
@@ -2433,6 +2434,58 @@ describe("claude plugin", () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+  })
+
+  describe("Enterprise Spend label and uncapped Extra usage formatting (#1592, #1463)", () => {
+    it("labels extra usage as Spend on Enterprise plans (#1592)", async () => {
+      const ctx = makeCtx()
+      ctx.host.fs.exists = () => true
+      ctx.host.fs.readText = () =>
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "token",
+            subscriptionType: "enterprise",
+          },
+        })
+      ctx.host.http.request.mockReturnValue({
+        status: 200,
+        bodyText: JSON.stringify({
+          five_hour: { utilization: 10, resets_at: "2099-01-01T00:00:00.000Z" },
+          extra_usage: { is_enabled: true, used_credits: 4500, monthly_limit: 20000 },
+        }),
+      })
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      expect(result.plan).toBe("Enterprise")
+      const spend = result.lines.find((l) => l.label === "Spend")
+      expect(spend).toMatchObject({ type: "progress", used: 45, limit: 200 })
+      expect(result.lines.find((l) => l.label === "Extra usage spent")).toBeUndefined()
+    })
+
+    it("formats uncapped extra usage as '$X spent' (#1463)", async () => {
+      const ctx = makeCtx()
+      ctx.host.fs.exists = () => true
+      ctx.host.fs.readText = () =>
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "token",
+            subscriptionType: "pro",
+          },
+        })
+      ctx.host.http.request.mockReturnValue({
+        status: 200,
+        bodyText: JSON.stringify({
+          five_hour: { utilization: 10, resets_at: "2099-01-01T00:00:00.000Z" },
+          extra_usage: { is_enabled: true, used_credits: 1234, monthly_limit: null },
+        }),
+      })
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      const extra = result.lines.find((l) => l.label === "Extra usage spent")
+      expect(extra).toMatchObject({ type: "text", value: "$12.34 spent" })
     })
   })
 })

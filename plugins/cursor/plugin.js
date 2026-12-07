@@ -8,8 +8,11 @@
   const PLAN_URL = BASE_URL + "/aiserver.v1.DashboardService/GetPlanInfo"
   const REFRESH_URL = BASE_URL + "/oauth/token"
   const CREDITS_URL = BASE_URL + "/aiserver.v1.DashboardService/GetCreditGrantsBalance"
+  const COMPLAT_CREDIT_BALANCE_URL =
+    BASE_URL + "/aiserver.v1.DashboardService/GetComplatCreditBalance"
   const USAGE_LIMIT_GRANTS_URL =
     BASE_URL + "/aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants"
+  const USAGE_STATUS_URL = "https://cursor.com/api/dashboard/v2/usage-status?scope=user"
   const REST_USAGE_URL = "https://cursor.com/api/usage"
   const REST_USAGE_SUMMARY_URL = "https://cursor.com/api/usage-summary"
   const STRIPE_URL = "https://cursor.com/api/auth/stripe"
@@ -380,7 +383,7 @@
           format: { kind: "count", suffix: " req" },
         }),
         ctx.line.progress({
-          label: "Cursor Models",
+          label: "Build Models",
           used: 18,
           limit: 100,
           format: { kind: "percent" },
@@ -596,6 +599,7 @@
       coerceNumericField(su, "pooledLimit")
       coerceNumericField(su, "pooledUsed")
       coerceNumericField(su, "pooledRemaining")
+      coerceNumericField(su, "totalSpend")
     }
   }
 
@@ -779,6 +783,111 @@
     }
   }
 
+  function fetchComplatCreditBalance(ctx, accessToken) {
+    try {
+      var resp = connectPost(ctx, COMPLAT_CREDIT_BALANCE_URL, accessToken)
+      if (!resp || resp.status < 200 || resp.status >= 300) {
+        ctx.host.log.warn(
+          "optional complat credit balance returned HTTP " + (resp ? String(resp.status) : "none")
+        )
+        return null
+      }
+      var parsed = ctx.util.tryParseJson(resp.bodyText)
+      return parsed && typeof parsed === "object" ? parsed : null
+    } catch (e) {
+      ctx.host.log.warn("optional complat credit balance request failed: " + String(e))
+      return null
+    }
+  }
+
+  function fetchUsageStatus(ctx, accessToken) {
+    var session = buildSessionToken(ctx, accessToken)
+    if (!session) {
+      ctx.host.log.warn("usage-status: cannot build session token")
+      return null
+    }
+    try {
+      var resp = ctx.util.request({
+        method: "GET",
+        url: USAGE_STATUS_URL,
+        headers: {
+          Authorization: "Bearer " + accessToken,
+          Cookie: "WorkosCursorSessionToken=" + session.sessionToken,
+          Accept: "application/json",
+          Origin: "https://cursor.com",
+          Referer: "https://cursor.com/dashboard",
+          "User-Agent": CURSOR_WEB_USER_AGENT,
+        },
+        timeoutMs: 10000,
+      })
+      if (!resp || resp.status < 200 || resp.status >= 300) {
+        ctx.host.log.warn(
+          "optional usage-status returned HTTP " + (resp ? String(resp.status) : "none")
+        )
+        return null
+      }
+      var parsed = ctx.util.tryParseJson(resp.bodyText)
+      return parsed && typeof parsed === "object" ? parsed : null
+    } catch (e) {
+      ctx.host.log.warn("optional usage-status request failed: " + String(e))
+      return null
+    }
+  }
+
+  function onDemandSpendCents(reported, limit, remaining) {
+    for (var i = 0; i < reported.length; i++) {
+      if (reported[i] > 0) return reported[i]
+    }
+    var inferred = remaining !== null ? Math.max(0, limit - remaining) : 0
+    if (inferred > 0) return inferred
+    return reported.length > 0 ? reported[0] : 0
+  }
+
+  function appendUnifiedCredits(ctx, balance, lines) {
+    if (!balance || typeof balance !== "object") return
+    var remainingRaw = readFiniteNumber(balance.usdRemainingCents)
+    var remainingCents = Number.isFinite(remainingRaw) ? Math.max(0, remainingRaw) : 0
+    lines.push(ctx.line.text({
+      label: "Credits",
+      value: "$" + String(ctx.fmt.dollars(remainingCents)) + " left",
+    }))
+  }
+
+  function appendUnifiedAdditionalUsage(ctx, status, lines) {
+    if (!status || typeof status !== "object") return
+    var availability = typeof status.availability === "string" ? status.availability : "available"
+    if (availability !== "available") return
+    var monthly = status.monthlyUsage
+    if (!monthly || typeof monthly !== "object") return
+    if (monthly.additionalUsageOff === true) return
+    var limitCents = readFiniteNumber(monthly.limitCents)
+    if (Number.isFinite(limitCents) && limitCents === 0) return
+    var usedRaw = readFiniteNumber(monthly.usedCents)
+    var usedDollars = ctx.fmt.dollars(Number.isFinite(usedRaw) ? Math.max(0, usedRaw) : 0)
+    if (!Number.isFinite(limitCents) || limitCents < 0) {
+      lines.push(ctx.line.text({
+        label: "On-demand",
+        value: "$" + String(usedDollars),
+      }))
+      return
+    }
+    var resetsMs = monthly.resetsAt ? ctx.util.parseDateMs(monthly.resetsAt) : null
+    var startMs = monthly.periodStart ? ctx.util.parseDateMs(monthly.periodStart) : null
+    var periodMs =
+      Number.isFinite(startMs) && Number.isFinite(resetsMs) && resetsMs > startMs
+        ? resetsMs - startMs
+        : 30 * 24 * 60 * 60 * 1000
+    var opts = {
+      label: "On-demand",
+      used: usedDollars,
+      limit: ctx.fmt.dollars(limitCents),
+      format: { kind: "dollars" },
+      periodDurationMs: periodMs,
+    }
+    if (Number.isFinite(resetsMs)) opts.resetsAt = ctx.util.toIso(resetsMs)
+    lines.push(ctx.line.progress(opts))
+  }
+
   /**
    * Build plan label + progress lines from a Connect-shaped usage object (same JSON as
    * GetCurrentPeriodUsage). Returns null when a team account needs the legacy request-based REST path.
@@ -787,11 +896,12 @@
     options = options || {}
     const creditGrants = options.creditGrants
     const stripeBalanceCents = options.stripeBalanceCents || 0
+    const unified = options.unified || null
 
     coerceUsageNumbers(usage)
 
     if (usage.enabled === false || !usage.planUsage) {
-      throw "No active Cursor subscription."
+      throw "No active Grok Build subscription."
     }
 
     const normalizedPlanName = typeof planName === "string"
@@ -818,22 +928,26 @@
 
     const lines = []
 
-    const hasCreditGrants = creditGrants && creditGrants.hasCreditGrants === true
-    const grantTotalCents = hasCreditGrants ? parseInt(creditGrants.totalCents, 10) : 0
-    const grantUsedCents = hasCreditGrants ? parseInt(creditGrants.usedCents, 10) : 0
-    const hasValidGrantData = hasCreditGrants &&
-      grantTotalCents > 0 &&
-      !isNaN(grantTotalCents) &&
-      !isNaN(grantUsedCents)
-    const combinedTotalCents = (hasValidGrantData ? grantTotalCents : 0) + stripeBalanceCents
+    if (unified) {
+      appendUnifiedCredits(ctx, unified.creditBalance, lines)
+    } else {
+      const hasCreditGrants = creditGrants && creditGrants.hasCreditGrants === true
+      const grantTotalCents = hasCreditGrants ? parseInt(creditGrants.totalCents, 10) : 0
+      const grantUsedCents = hasCreditGrants ? parseInt(creditGrants.usedCents, 10) : 0
+      const hasValidGrantData = hasCreditGrants &&
+        grantTotalCents > 0 &&
+        !isNaN(grantTotalCents) &&
+        !isNaN(grantUsedCents)
+      const combinedTotalCents = (hasValidGrantData ? grantTotalCents : 0) + stripeBalanceCents
 
-    if (combinedTotalCents > 0) {
-      lines.push(ctx.line.progress({
-        label: "Credits",
-        used: ctx.fmt.dollars(hasValidGrantData ? grantUsedCents : 0),
-        limit: ctx.fmt.dollars(combinedTotalCents),
-        format: { kind: "dollars" },
-      }))
+      if (combinedTotalCents > 0) {
+        lines.push(ctx.line.progress({
+          label: "Credits",
+          used: ctx.fmt.dollars(hasValidGrantData ? grantUsedCents : 0),
+          limit: ctx.fmt.dollars(combinedTotalCents),
+          format: { kind: "dollars" },
+        }))
+      }
     }
 
     const planUsed = hasPlanUsageLimit
@@ -856,11 +970,12 @@
     }
 
     const su = usage.spendLimitUsage
-    const isTeamAccount = (
-      normalizedPlanName === "team" ||
+    const pooledLimit = su ? readFiniteNumber(su.pooledLimit) : NaN
+    const isTeamByShape = (
       (su && su.limitType === "team") ||
-      (su && typeof su.pooledLimit === "number" && su.pooledLimit > 0)
+      (Number.isFinite(pooledLimit) && pooledLimit > 0)
     )
+    const isTeamAccount = normalizedPlanName === "team" || isTeamByShape
 
     if (isTeamAccount && hasModelPools) {
       // Modern Teams seats still report the old $20 allowance. Structured pool data wins;
@@ -907,9 +1022,14 @@
       }))
     }
 
+    if (unified) {
+      appendUnifiedAdditionalUsage(ctx, unified.usageStatus, lines)
+      return { plan: plan, lines: lines }
+    }
+
     if (typeof pu.autoPercentUsed === "number" && Number.isFinite(pu.autoPercentUsed)) {
       lines.push(ctx.line.progress({
-        label: "Cursor Models",
+        label: "Build Models",
         used: pu.autoPercentUsed,
         limit: 100,
         format: { kind: "percent" },
@@ -930,14 +1050,39 @@
     }
 
     if (su) {
-      const limit = su.individualLimit ?? su.pooledLimit ?? 0
-      const remaining = su.individualRemaining ?? su.pooledRemaining ?? 0
-      if (limit > 0) {
-        const used = limit - remaining
+      const individualLimit = readFiniteNumber(su.individualLimit)
+      const pooledUsed = readFiniteNumber(su.pooledUsed)
+      const hasTeamSpend = isTeamByShape || (Number.isFinite(pooledUsed) && pooledUsed > 0)
+      var budgetLimit = 0
+      var spentFields
+      var remainingField = null
+      if (Number.isFinite(individualLimit) && individualLimit > 0) {
+        budgetLimit = individualLimit
+        spentFields = hasTeamSpend ? ["individualUsed"] : ["individualUsed", "totalSpend"]
+        remainingField = "individualRemaining"
+      } else if (Number.isFinite(pooledLimit) && pooledLimit > 0) {
+        budgetLimit = pooledLimit
+        spentFields = ["pooledUsed"]
+        remainingField = "pooledRemaining"
+      } else {
+        spentFields = ["individualUsed", "pooledUsed", "totalSpend"]
+      }
+      var reportedSpent = []
+      for (var sIdx = 0; sIdx < spentFields.length; sIdx++) {
+        var val = readFiniteNumber(su[spentFields[sIdx]])
+        if (Number.isFinite(val)) reportedSpent.push(val)
+      }
+      var remainingVal = remainingField !== null ? readFiniteNumber(su[remainingField]) : NaN
+      var spent = onDemandSpendCents(
+        reportedSpent,
+        budgetLimit,
+        Number.isFinite(remainingVal) ? remainingVal : null
+      )
+      if (budgetLimit > 0) {
         lines.push(ctx.line.progress({
           label: "On-demand",
-          used: ctx.fmt.dollars(used),
-          limit: ctx.fmt.dollars(limit),
+          used: ctx.fmt.dollars(spent),
+          limit: ctx.fmt.dollars(budgetLimit),
           format: { kind: "dollars" },
         }))
       }
@@ -1021,7 +1166,7 @@
         }
       } catch (e) {
         if (typeof e === "string") {
-          if (e === "No active Cursor subscription." || e === "Total usage limit missing from API response.") {
+          if (e === "No active Grok Build subscription." || e === "Total usage limit missing from API response.") {
             throw e
           }
           ctx.host.log.warn("request-based: connect-style parse failed: " + e)
@@ -1197,7 +1342,7 @@
       : null
     if (!plan) return
     var pairs = [
-      ["autoPercentUsed", "Cursor Models"],
+      ["autoPercentUsed", "Build Models"],
       ["apiPercentUsed", "Other Models"],
     ]
     for (var i = 0; i < pairs.length; i++) {
@@ -1287,7 +1432,7 @@
       ctx,
       accessToken,
       planName,
-      "Cursor request-based usage data unavailable. Try again later."
+      "Grok Build request-based usage data unavailable. Try again later."
     )
   }
 
@@ -1641,7 +1786,7 @@
 
   function insertGrokBotLine(lines, grokLine) {
     if (!grokLine || !Array.isArray(lines)) return
-    var anchors = ["Other Models", "Cursor Models", "Total usage"]
+    var anchors = ["Other Models", "Build Models", "Total usage"]
     var insertAt = -1
     for (var a = 0; a < anchors.length; a++) {
       for (var i = 0; i < lines.length; i++) {
@@ -1668,9 +1813,11 @@
   }
 
   var lastProbeAccessToken = null
+  var lastProbeIsMerged = false
 
   function probeImpl(ctx) {
     lastProbeAccessToken = null
+    lastProbeIsMerged = false
     const authState = loadAuthState(ctx)
     let accessToken = authState.accessToken
     const refreshTokenValue = authState.refreshToken
@@ -1843,13 +1990,17 @@
       throw "Usage response invalid. Try again later."
     }
 
-    // Fetch plan info early (needed for request-based fallback detection)
+    // Fetch plan info early (needed for request-based fallback and unified-account detection)
     let planName = ""
+    let isMerged = false
     let planInfoUnavailable = false
     try {
       const planResp = connectPost(ctx, PLAN_URL, accessToken)
       if (planResp.status >= 200 && planResp.status < 300) {
         const plan = ctx.util.tryParseJson(planResp.bodyText)
+        if (plan && plan.isMerged === true) {
+          isMerged = true
+        }
         if (plan && plan.planInfo && typeof plan.planInfo.planName === "string") {
           planName = plan.planInfo.planName
         } else if (plan && plan.planInfo) {
@@ -1863,6 +2014,7 @@
       planInfoUnavailable = true
       ctx.host.log.warn("optional plan request failed: " + String(e))
     }
+    lastProbeIsMerged = isMerged
 
     const normalizedPlanName = typeof planName === "string"
       ? planName.trim().toLowerCase()
@@ -1912,7 +2064,18 @@
 
     // Team plans may omit `enabled` even with valid plan usage data.
     if (usage.enabled === false || !usage.planUsage) {
-      throw "No active Cursor subscription."
+      throw "No active Grok Build subscription."
+    }
+
+    if (isMerged) {
+      const complatBalance = fetchComplatCreditBalance(ctx, accessToken)
+      const usageStatus = fetchUsageStatus(ctx, accessToken)
+      return buildPlanAndLinesFromConnectStyleUsage(ctx, usage, planName, {
+        unified: {
+          creditBalance: complatBalance,
+          usageStatus: usageStatus,
+        },
+      })
     }
 
     let creditGrants = null
@@ -1945,7 +2108,9 @@
 
   function probe(ctx) {
     var result = probeImpl(ctx)
-    result = attachGrokBotUsage(ctx, result, lastProbeAccessToken)
+    if (!lastProbeIsMerged) {
+      result = attachGrokBotUsage(ctx, result, lastProbeAccessToken)
+    }
     result = attachCursorTranscriptActivity(ctx, result)
     result = attachCursorBillingDaily(ctx, result)
     return attachCursorMtdUsage(ctx, result)

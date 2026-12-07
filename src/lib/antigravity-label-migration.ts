@@ -3,9 +3,11 @@ const ANTIGRAVITY_LABEL_MIGRATION: Record<string, string> = {
   "Gemini 3 Flash": "Session",
   "Gemini Pro": "Session",
   "Gemini Flash": "Session",
-  "Claude Opus 4.5": "Session — Claude and GPT Models",
-  "Claude Opus 4.6": "Session — Claude and GPT Models",
-  "Claude": "Session — Claude and GPT Models",
+  "Claude Opus 4.5": "Other 5h",
+  "Claude Opus 4.6": "Other 5h",
+  "Claude": "Other 5h",
+  "Session — Claude and GPT Models": "Other 5h",
+  "Weekly — Claude and GPT Models": "Other Weekly",
 }
 
 export function isAntigravitySummaryProviderId(providerId: string): boolean {

@@ -649,8 +649,16 @@
     if (!raw) return null
     const basePlan = ctx.fmt.planLabel(raw)
     if (!basePlan) return null
-    let tierSuffix = ""
     const rlt = String(rateLimitTier || "")
+    const rltLower = rlt.toLowerCase()
+    if (
+      basePlan === "Ultra" ||
+      (basePlan === "Max" && (rltLower.indexOf("ultra") !== -1 || rltLower.indexOf("20x") !== -1))
+    ) {
+      return "Ultra"
+    }
+    if (basePlan === "Max") return basePlan
+    let tierSuffix = ""
     const tierMatch = rlt.match(/(\d+)x/)
     if (tierMatch) {
       tierSuffix = " " + tierMatch[1] + "x"
@@ -1351,15 +1359,16 @@
       if (data.extra_usage && data.extra_usage.is_enabled) {
         const used = data.extra_usage.used_credits
         const limit = data.extra_usage.monthly_limit
+        const extraLabel = typeof plan === "string" && plan.indexOf("Enterprise") === 0 ? "Spend" : "Extra usage spent"
         if (typeof used === "number" && typeof limit === "number" && limit > 0) {
           lines.push(ctx.line.progress({
-            label: "Extra usage spent",
+            label: extraLabel,
             used: ctx.fmt.dollars(used),
             limit: ctx.fmt.dollars(limit),
             format: { kind: "dollars" }
           }))
         } else if (typeof used === "number" && used > 0) {
-          lines.push(ctx.line.text({ label: "Extra usage spent", value: "$" + String(ctx.fmt.dollars(used)) }))
+          lines.push(ctx.line.text({ label: extraLabel, value: "$" + String(ctx.fmt.dollars(used)) + " spent" }))
         }
       }
     }

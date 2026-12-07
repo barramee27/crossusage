@@ -74,8 +74,8 @@ Linux **CLI-only** without a desktop package: add `INSTALL_MODE=cli` to the firs
 | Command Code | [command-code](docs/providers/command-code.md) |
 | Copilot | [copilot](docs/providers/copilot.md) |
 | CrofAI | [crofai](docs/providers/crofai.md) |
-| Cursor | [cursor](docs/providers/cursor.md) |
-| Cursor Nightly | [cursor](docs/providers/cursor.md) (separate install at `~/.config/Cursor Nightly` on Linux) |
+| Grok Build (Cursor) | [cursor](docs/providers/cursor.md) |
+| Grok Build Nightly (Cursor Nightly) | [cursor](docs/providers/cursor.md) (separate install at `~/.config/Cursor Nightly` on Linux) |
 | DeepSeek | [deepseek](docs/providers/deepseek.md) |
 | Factory / Droid | [factory](docs/providers/factory.md) |
 | Fireworks AI | [fireworks-ai](docs/providers/fireworks-ai.md) |

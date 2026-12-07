@@ -1,6 +1,11 @@
 (function () {
   const CREDITS_URL = "https://openrouter.ai/api/v1/credits";
   const KEY_URL = "https://openrouter.ai/api/v1/key";
+  const KEYS_URL = "https://openrouter.ai/api/v1/keys";
+  const KEYS_PAGE_SIZE = 100;
+  const MAX_KEYS_PAGES = 50;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const WEEK_MS = 7 * DAY_MS;
   const CONFIG_PATHS = [
     "~/.config/openusage/openrouter.json",
     "~/.config/openrouter/key.json",
@@ -94,6 +99,10 @@
     return data && typeof data === "object" ? data : null;
   }
 
+  function formatUsd(ctx, dollars) {
+    return "$" + String(ctx.fmt.dollars(Math.round(Math.max(0, dollars) * 100)));
+  }
+
   function creditsLines(ctx, data) {
     const totalUsage = readNumber(data.total_usage);
     if (totalUsage === null) return [];
@@ -113,39 +122,197 @@
     lines.push(
       ctx.line.text({
         label: "Balance",
-        value: "$" + String(ctx.fmt.dollars(Math.max(0, totalCredits - used))),
+        value: formatUsd(ctx, Math.max(0, totalCredits - used)),
       }),
     );
     return lines;
   }
 
-  function appendSpend(ctx, value, label, lines) {
+  function utcResetWindow(period, nowIso) {
+    if (typeof period !== "string") return null;
+    const nowMs = Date.parse(nowIso);
+    const baseMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const d = new Date(baseMs);
+    const y = d.getUTCFullYear();
+    const m = d.getUTCMonth();
+    const day = d.getUTCDate();
+
+    if (period === "daily") {
+      const start = Date.UTC(y, m, day);
+      const end = start + DAY_MS;
+      return { resetsAt: new Date(end).toISOString(), periodDurationMs: DAY_MS };
+    }
+    if (period === "weekly") {
+      // OpenRouter weeks start on Monday UTC (ISO 8601).
+      const dow = (d.getUTCDay() + 6) % 7;
+      const start = Date.UTC(y, m, day - dow);
+      const end = start + WEEK_MS;
+      return { resetsAt: new Date(end).toISOString(), periodDurationMs: WEEK_MS };
+    }
+    if (period === "monthly") {
+      const start = Date.UTC(y, m, 1);
+      const end = Date.UTC(y, m + 1, 1);
+      return { resetsAt: new Date(end).toISOString(), periodDurationMs: end - start };
+    }
+    return null;
+  }
+
+  function appendSpend(ctx, value, byokValue, label, lines) {
     const amount = readNumber(value);
     if (amount === null) return;
+    const byok = readNumber(byokValue);
+    let formatted = formatUsd(ctx, amount);
+    if (byok !== null && byok > 0) {
+      formatted += " · " + formatUsd(ctx, byok) + " BYOK";
+    }
     lines.push(
       ctx.line.text({
         label: label,
-        value: "$" + String(ctx.fmt.dollars(Math.max(0, amount))),
+        value: formatted,
       }),
     );
   }
 
-  function keyMetrics(ctx, data) {
+  function makeProgressLine(ctx, label, used, limit, format, resetPeriod, explicitResetIso) {
+    const opts = {
+      label: label,
+      used: Math.max(0, used),
+      limit: limit,
+      format: format,
+    };
+    const win = utcResetWindow(resetPeriod, ctx.nowIso);
+    if (explicitResetIso && Number.isFinite(Date.parse(explicitResetIso))) {
+      opts.resetsAt = explicitResetIso;
+      if (win) opts.periodDurationMs = win.periodDurationMs;
+    } else if (win) {
+      opts.resetsAt = win.resetsAt;
+      opts.periodDurationMs = win.periodDurationMs;
+    }
+    return ctx.line.progress(opts);
+  }
+
+  function fetchWorkspaceKeysSpend(ctx, apiKey) {
+    let daily = 0;
+    let weekly = 0;
+    let monthly = 0;
+    let byokDaily = 0;
+    let byokWeekly = 0;
+    let byokMonthly = 0;
+    let sawAny = false;
+
+    for (let page = 0; page < MAX_KEYS_PAGES; page++) {
+      const offset = page * KEYS_PAGE_SIZE;
+      const url =
+        KEYS_URL +
+        "?include_disabled=true&include_expired=true&offset=" +
+        String(offset);
+      let resp = null;
+      try {
+        resp = requestJson(ctx, url, apiKey);
+      } catch (e) {
+        ctx.host.log.warn("keys page request failed: " + String(e));
+        return null;
+      }
+      if (!resp || resp.status < 200 || resp.status >= 300) return null;
+      const json = ctx.util.tryParseJson(resp.bodyText);
+      const list = json && Array.isArray(json.data) ? json.data : null;
+      if (!list) return null;
+      sawAny = true;
+
+      for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        if (!entry || typeof entry !== "object") continue;
+        const d = readNumber(entry.usage_daily);
+        const w = readNumber(entry.usage_weekly);
+        const m = readNumber(entry.usage_monthly);
+        if (d !== null && d > 0) daily += d;
+        if (w !== null && w > 0) weekly += w;
+        if (m !== null && m > 0) monthly += m;
+        const bd = readNumber(entry.byok_usage_daily);
+        const bw = readNumber(entry.byok_usage_weekly);
+        const bm = readNumber(entry.byok_usage_monthly);
+        if (bd !== null && bd > 0) byokDaily += bd;
+        if (bw !== null && bw > 0) byokWeekly += bw;
+        if (bm !== null && bm > 0) byokMonthly += bm;
+      }
+
+      if (list.length < KEYS_PAGE_SIZE) break;
+    }
+
+    if (!sawAny) return null;
+    return {
+      usage_daily: daily,
+      usage_weekly: weekly,
+      usage_monthly: monthly,
+      byok_usage_daily: byokDaily,
+      byok_usage_weekly: byokWeekly,
+      byok_usage_monthly: byokMonthly,
+    };
+  }
+
+  function keyMetrics(ctx, data, workspaceSpend) {
     const lines = [];
-    appendSpend(ctx, data.usage_daily, "Today", lines);
-    appendSpend(ctx, data.usage_weekly, "This Week", lines);
-    appendSpend(ctx, data.usage_monthly, "This Month", lines);
+    const spendSource = workspaceSpend || data;
+    appendSpend(ctx, spendSource.usage_daily, spendSource.byok_usage_daily, "Today", lines);
+    appendSpend(ctx, spendSource.usage_weekly, spendSource.byok_usage_weekly, "This Week", lines);
+    appendSpend(ctx, spendSource.usage_monthly, spendSource.byok_usage_monthly, "This Month", lines);
     const limit = readNumber(data.limit);
     if (limit !== null && limit > 0) {
       const remaining = Math.max(0, readNumber(data.limit_remaining) || 0);
       lines.push(
-        ctx.line.progress({
-          label: "Key Limit",
-          used: Math.max(0, limit - remaining),
-          limit: limit,
-          format: { kind: "dollars" },
-        }),
+        makeProgressLine(
+          ctx,
+          "Key Limit",
+          Math.max(0, limit - remaining),
+          limit,
+          { kind: "dollars" },
+          data.limit_reset,
+          null,
+        ),
       );
+    }
+    const budget =
+      data.effective_budget && typeof data.effective_budget === "object"
+        ? data.effective_budget
+        : null;
+    if (budget) {
+      const budgetLimit = readNumber(budget.limit_usd);
+      const budgetSpend = readNumber(budget.spend_usd);
+      if (budgetLimit !== null && budgetLimit > 0 && budgetSpend !== null) {
+        lines.push(
+          makeProgressLine(
+            ctx,
+            "Budget",
+            budgetSpend,
+            budgetLimit,
+            { kind: "dollars" },
+            budget.reset_interval,
+            readString(budget.resets_at),
+          ),
+        );
+      }
+    }
+    const freeReqs =
+      data.free_model_daily_requests &&
+      typeof data.free_model_daily_requests === "object"
+        ? data.free_model_daily_requests
+        : null;
+    if (freeReqs) {
+      const freeLimit = readNumber(freeReqs.limit);
+      const freeUsed = readNumber(freeReqs.used);
+      if (freeLimit !== null && freeLimit > 0 && freeUsed !== null) {
+        lines.push(
+          makeProgressLine(
+            ctx,
+            "Free Requests",
+            freeUsed,
+            freeLimit,
+            { kind: "count", suffix: "requests" },
+            "daily",
+            null,
+          ),
+        );
+      }
     }
     let plan = null;
     if (typeof data.is_free_tier === "boolean") {
@@ -190,7 +357,11 @@
 
     const keyData = keyResp ? dataObject(ctx, keyResp) : null;
     if (keyData) {
-      const mapped = keyMetrics(ctx, keyData);
+      const workspaceSpend =
+        keyData.is_management_key === true
+          ? fetchWorkspaceKeysSpend(ctx, apiKey)
+          : null;
+      const mapped = keyMetrics(ctx, keyData, workspaceSpend);
       if (mapped.plan) plan = mapped.plan;
       lines.push.apply(lines, mapped.lines);
     }

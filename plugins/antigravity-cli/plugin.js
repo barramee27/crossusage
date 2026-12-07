@@ -25,10 +25,11 @@
   const QUOTA_WEEKLY_MS = 7 * 24 * 60 * 60 * 1000
 
   const SUMMARY_BUCKETS = [
-    { bucketId: "gemini-5h", label: "Session", periodMs: QUOTA_PERIOD_MS },
-    { bucketId: "gemini-weekly", label: "Weekly", periodMs: QUOTA_WEEKLY_MS },
-    { bucketId: "3p-5h", label: "Session \u2014 Claude and GPT Models", periodMs: QUOTA_PERIOD_MS },
-    { bucketId: "3p-weekly", label: "Weekly \u2014 Claude and GPT Models", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "gemini-5h", window: "5h", label: "Session", periodMs: QUOTA_PERIOD_MS },
+    { bucketId: "gemini-weekly", window: "weekly", label: "Weekly", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "gemini-argon-wtu-weekly", window: "weekly", label: "Argon Weekly", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "3p-5h", window: "5h", label: "Other 5h", periodMs: QUOTA_PERIOD_MS },
+    { bucketId: "3p-weekly", window: "weekly", label: "Other Weekly", periodMs: QUOTA_WEEKLY_MS },
   ]
 
   const IDE_METADATA = {
@@ -726,8 +727,86 @@
     return attachLocalSpend(ctx, probeQuota(ctx))
   }
 
+  function parseResetTimeIgnoringEpoch(value) {
+    if (typeof value !== "string" || !value.trim()) return null
+    var ms = Date.parse(value)
+    if (!Number.isFinite(ms) || ms <= 0) return null
+    return value
+  }
+
+  function parseAgyCliUsage(ctx, payload) {
+    if (!payload || typeof payload !== "object") return null
+    if (payload.status !== "SUCCESS") return null
+    var command = payload.command
+    if (!command || typeof command !== "object" || command.name !== "usage") return null
+    var groups = command.data && command.data.groups
+    if (!Array.isArray(groups)) return null
+
+    var byBucketId = {}
+    for (var gi = 0; gi < groups.length; gi += 1) {
+      var buckets = groups[gi] && groups[gi].buckets
+      if (!Array.isArray(buckets)) continue
+      for (var bi = 0; bi < buckets.length; bi += 1) {
+        var bucket = buckets[bi]
+        if (!bucket || typeof bucket !== "object") continue
+        if (bucket.disabled === true) continue
+        var id = typeof bucket.id === "string" ? bucket.id : ""
+        if (!id || byBucketId[id]) continue
+        var spec = null
+        for (var si = 0; si < SUMMARY_BUCKETS.length; si += 1) {
+          if (SUMMARY_BUCKETS[si].bucketId === id) {
+            spec = SUMMARY_BUCKETS[si]
+            break
+          }
+        }
+        if (!spec) continue
+        if (typeof bucket.window === "string" && bucket.window !== spec.window) continue
+        var remaining = bucket.remaining_fraction
+        if (typeof remaining !== "number" || !Number.isFinite(remaining) || remaining < 0 || remaining > 1) {
+          continue
+        }
+        byBucketId[id] = {
+          label: spec.label,
+          remainingFraction: remaining,
+          resetTime: parseResetTimeIgnoringEpoch(bucket.reset_time),
+          periodMs: spec.periodMs,
+        }
+      }
+    }
+
+    var lines = []
+    for (var i = 0; i < SUMMARY_BUCKETS.length; i += 1) {
+      var entry = byBucketId[SUMMARY_BUCKETS[i].bucketId]
+      if (entry) lines.push(lineForBucket(ctx, entry.label, entry))
+    }
+    return lines.length > 0 ? lines : null
+  }
+
+  function probeAgyCliUsage(ctx) {
+    if (!ctx.host.agy || typeof ctx.host.agy.usage !== "function") return null
+    var injected = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
+    if (injected && injected.accessToken) return null
+    try {
+      var res = ctx.host.agy.usage()
+      if (!res || typeof res !== "object") return null
+      if (res.status === "ok" && res.data) {
+        var lines = parseAgyCliUsage(ctx, res.data)
+        if (lines && lines.length > 0) {
+          ctx.host.log.info("antigravity-cli quota loaded via `agy usage --json`")
+          return { plan: undefined, lines: lines }
+        }
+      }
+    } catch (e) {
+      ctx.host.log.warn("antigravity-cli `agy usage --json` failed: " + String(e))
+    }
+    return null
+  }
+
   function probeQuota(ctx) {
     readNonSecretCliContext(ctx)
+
+    var cliResult = probeAgyCliUsage(ctx)
+    if (cliResult) return cliResult
 
     var token = resolveAccessToken(ctx)
     if (!token) throw LOGIN_MESSAGE

@@ -36,7 +36,7 @@ export const DEFAULT_PLACED_METRIC_IDS: string[] = [
   metricId("grok", "Credits used"),
   metricId("cursor", "Credits"),
   metricId("cursor", "Total usage"),
-  metricId("cursor", "Cursor Models"),
+  metricId("cursor", "Build Models"),
   metricId("cursor", "Other Models"),
 ]
 
@@ -45,7 +45,7 @@ export const DEFAULT_PINNED_METRIC_IDS: string[] = [
   metricId("claude", "Weekly"),
   metricId("codex", "Session"),
   metricId("codex", "Weekly"),
-  metricId("cursor", "Cursor Models"),
+  metricId("cursor", "Build Models"),
   metricId("cursor", "Other Models"),
 ]
 

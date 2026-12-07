@@ -260,7 +260,7 @@ describe("cursor plugin", () => {
       bodyText: JSON.stringify({ enabled: false }),
     })
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("No active Cursor subscription.")
+    expect(() => plugin.probe(ctx)).toThrow("No active Grok Build subscription.")
   })
 
   it("throws on missing plan usage data", async () => {
@@ -271,7 +271,7 @@ describe("cursor plugin", () => {
       bodyText: JSON.stringify({ enabled: true }),
     })
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("No active Cursor subscription.")
+    expect(() => plugin.probe(ctx)).toThrow("No active Grok Build subscription.")
   })
 
   it("accepts team usage when enabled flag is missing", async () => {
@@ -421,7 +421,7 @@ describe("cursor plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("Cursor request-based usage data unavailable")
+    expect(() => plugin.probe(ctx)).toThrow("Grok Build request-based usage data unavailable")
   })
 
   it("falls back to computed percent when totalSpend missing and no totalPercentUsed", async () => {
@@ -702,7 +702,7 @@ describe("cursor plugin", () => {
     expect(reqLine.used).toBe(120)
     expect(reqLine.limit).toBe(500)
 
-    const autoLine = result.lines.find((l) => l.label === "Cursor Models")
+    const autoLine = result.lines.find((l) => l.label === "Build Models")
     expect(autoLine).toBeTruthy()
     expect(autoLine.used).toBe(18.5)
     expect(autoLine.limit).toBe(100)
@@ -798,7 +798,7 @@ describe("cursor plugin", () => {
     expect(totalLine.limit).toBe(600000)
     expect(result.lines.find((l) => l.label === "Requests")).toBeUndefined()
 
-    const autoLine = result.lines.find((l) => l.label === "Cursor Models")
+    const autoLine = result.lines.find((l) => l.label === "Build Models")
     expect(autoLine.used).toBe(5)
     const apiLine = result.lines.find((l) => l.label === "Other Models")
     expect(apiLine.used).toBe(10)
@@ -1147,7 +1147,7 @@ describe("cursor plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("Cursor request-based usage data unavailable")
+    expect(() => plugin.probe(ctx)).toThrow("Grok Build request-based usage data unavailable")
   })
 
   it("does not use request-based fallback for disabled team accounts", async () => {
@@ -1186,7 +1186,7 @@ describe("cursor plugin", () => {
     })
 
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("No active Cursor subscription.")
+    expect(() => plugin.probe(ctx)).toThrow("No active Grok Build subscription.")
     expect(restUsageCalled).toBe(false)
   })
 
@@ -1209,7 +1209,7 @@ describe("cursor plugin", () => {
       return { status: 200, bodyText: "{}" }
     })
     const plugin = await loadPlugin()
-    expect(() => plugin.probe(ctx)).toThrow("No active Cursor subscription.")
+    expect(() => plugin.probe(ctx)).toThrow("No active Grok Build subscription.")
   })
 
   it("handles plan fetch failure gracefully", async () => {
@@ -1456,7 +1456,7 @@ describe("cursor plugin", () => {
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
     const totalLine = result.lines.find((line) => line.label === "Total usage")
-    const autoLine = result.lines.find((line) => line.label === "Cursor Models")
+    const autoLine = result.lines.find((line) => line.label === "Build Models")
     const apiLine = result.lines.find((line) => line.label === "Other Models")
 
     expect(totalLine).toBeTruthy()
@@ -1502,7 +1502,7 @@ describe("cursor plugin", () => {
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
     expect(result.lines.find((line) => line.label === "Total usage")).toBeTruthy()
-    expect(result.lines.find((line) => line.label === "Cursor Models")).toBeUndefined()
+    expect(result.lines.find((line) => line.label === "Build Models")).toBeUndefined()
     expect(result.lines.find((line) => line.label === "Other Models")).toBeUndefined()
   })
 
@@ -1558,8 +1558,8 @@ describe("cursor plugin", () => {
     expect(grokLine.format).toEqual({ kind: "percent" })
     expect(grokLine.resetsAt).toBe("2026-08-28T00:00:00.000Z")
     expect(grokLine.periodDurationMs).toBe(7 * 24 * 60 * 60 * 1000)
-    expect(labels.indexOf("Total usage")).toBeLessThan(labels.indexOf("Cursor Models"))
-    expect(labels.indexOf("Cursor Models")).toBeLessThan(labels.indexOf("Other Models"))
+    expect(labels.indexOf("Total usage")).toBeLessThan(labels.indexOf("Build Models"))
+    expect(labels.indexOf("Build Models")).toBeLessThan(labels.indexOf("Other Models"))
     expect(labels.indexOf("Other Models")).toBeLessThan(labels.indexOf("Grok Bot usage"))
   })
 
@@ -1592,7 +1592,7 @@ describe("cursor plugin", () => {
     const result = plugin.probe(ctx)
     const labels = result.lines.map((line) => line.label)
     expect(labels.indexOf("Total usage")).toBeLessThan(labels.indexOf("Grok Bot usage"))
-    expect(labels).not.toContain("Cursor Models")
+    expect(labels).not.toContain("Build Models")
     expect(labels).not.toContain("Other Models")
   })
 
@@ -1655,7 +1655,7 @@ describe("cursor plugin", () => {
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
     expect(result.lines.find((line) => line.label === "Total usage")).toBeTruthy()
-    expect(result.lines.find((line) => line.label === "Cursor Models")).toBeTruthy()
+    expect(result.lines.find((line) => line.label === "Build Models")).toBeTruthy()
     expect(result.lines.find((line) => line.label === "Grok Bot usage")).toBeUndefined()
   })
 
@@ -2731,7 +2731,7 @@ describe("cursor plugin", () => {
     expect(total).toBeTruthy()
     expect(total.format).toEqual({ kind: "percent" })
     expect(total.used).toBeCloseTo(4.088, 5)
-    expect(result.lines.find((l) => l.label === "Cursor Models")?.used).toBeCloseTo(2.647619, 5)
+    expect(result.lines.find((l) => l.label === "Build Models")?.used).toBeCloseTo(2.647619, 5)
     expect(result.lines.find((l) => l.label === "Other Models")?.used).toBeCloseTo(11.65, 5)
   })
 
@@ -2763,7 +2763,7 @@ describe("cursor plugin", () => {
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
     expect(result.lines.find((l) => l.label === "Total usage")).toBeUndefined()
-    expect(result.lines.find((l) => l.label === "Cursor Models")?.used).toBeCloseTo(0.372857, 5)
+    expect(result.lines.find((l) => l.label === "Build Models")?.used).toBeCloseTo(0.372857, 5)
     expect(result.lines.find((l) => l.label === "Other Models")?.used).toBeCloseTo(2.025, 5)
   })
 
@@ -2792,7 +2792,7 @@ describe("cursor plugin", () => {
 
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
-    expect(result.lines.find((l) => l.label === "Cursor Models")?.used).toBe(0)
+    expect(result.lines.find((l) => l.label === "Build Models")?.used).toBe(0)
     expect(result.lines.find((l) => l.label === "Other Models")?.used).toBe(0)
   })
 
@@ -2994,5 +2994,146 @@ describe("cursor plugin: encrypted state.vscdb tokens and the CLI auth file", ()
     // ...but wrote it nowhere: not into the encrypted state DB, not over auth.json.
     expect(ctx.host.sqlite.exec).not.toHaveBeenCalled()
     expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
+  })
+
+  describe("team pool vs personal cap and unified accounts (#1661, #1693)", () => {
+    it("pairs team pool remaining with pooled spend instead of personal spend (#1661)", async () => {
+      const ctx = makeCtx()
+      const accessToken = makeJwt({ exp: 9999999999 })
+      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+      ctx.host.http.request.mockImplementation((opts) => {
+        if (opts.url.includes("GetCurrentPeriodUsage")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              billingCycleStart: "1700000000000",
+              billingCycleEnd: "1702592000000",
+              planUsage: { limit: 2000, totalPercentUsed: 42 },
+              spendLimitUsage: {
+                pooledLimit: 50000,
+                pooledUsed: 12000,
+                pooledRemaining: 38000,
+                individualLimit: 0,
+                individualUsed: 1500,
+              },
+            }),
+          }
+        }
+        if (opts.url.includes("GetPlanInfo")) {
+          return { status: 200, bodyText: JSON.stringify({ planInfo: { planName: "Teams" } }) }
+        }
+        if (opts.url.includes("stripe")) {
+          return { status: 200, bodyText: JSON.stringify({ membershipType: "enterprise" }) }
+        }
+        return { status: 404, bodyText: "{}" }
+      })
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      const onDemand = result.lines.find((l) => l.label === "On-demand")
+      expect(onDemand).toMatchObject({ type: "progress", used: 120, limit: 500 })
+    })
+
+    it("uses personal cap with individualUsed rather than team pool (#1661)", async () => {
+      const ctx = makeCtx()
+      const accessToken = makeJwt({ exp: 9999999999 })
+      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+      ctx.host.http.request.mockImplementation((opts) => {
+        if (opts.url.includes("GetCurrentPeriodUsage")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              billingCycleStart: "1700000000000",
+              billingCycleEnd: "1702592000000",
+              planUsage: { limit: 2000, totalPercentUsed: 15 },
+              spendLimitUsage: {
+                pooledLimit: 50000,
+                pooledUsed: 12000,
+                pooledRemaining: 38000,
+                individualLimit: 10000,
+                individualUsed: 2500,
+                individualRemaining: 7500,
+              },
+            }),
+          }
+        }
+        if (opts.url.includes("GetPlanInfo")) {
+          return { status: 200, bodyText: JSON.stringify({ planInfo: { planName: "Teams" } }) }
+        }
+        if (opts.url.includes("stripe")) {
+          return { status: 200, bodyText: JSON.stringify({ membershipType: "enterprise" }) }
+        }
+        return { status: 404, bodyText: "{}" }
+      })
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      const onDemand = result.lines.find((l) => l.label === "On-demand")
+      expect(onDemand).toMatchObject({ type: "progress", used: 25, limit: 100 })
+    })
+
+    it("reads unified accounts via GetComplatCreditBalance and usage-status?scope=user (#1693)", async () => {
+      const ctx = makeCtx()
+      const accessToken = makeJwt({ exp: 9999999999, sub: "auth0|user_unified" })
+      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+      ctx.host.http.request.mockImplementation((opts) => {
+        if (opts.url.includes("GetCurrentPeriodUsage")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              billingCycleStart: "1700000000000",
+              billingCycleEnd: "1702592000000",
+              planUsage: {
+                totalPercentUsed: 33,
+                autoPercentUsed: 10,
+                apiPercentUsed: 50,
+              },
+            }),
+          }
+        }
+        if (opts.url.includes("GetPlanInfo")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({ isMerged: true, planInfo: { planName: "Pro" } }),
+          }
+        }
+        if (opts.url.includes("GetComplatCreditBalance")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({ totalBalanceCents: 0 }),
+          }
+        }
+        if (opts.url.includes("/api/dashboard/v2/usage-status?scope=user")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              availability: "available",
+              monthlyUsage: {
+                additionalUsageOff: false,
+                usedCents: 1850,
+                limitCents: 5000,
+              },
+            }),
+          }
+        }
+        return { status: 404, bodyText: "{}" }
+      })
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      expect(result.plan).toBe("Pro")
+      expect(result.lines.find((l) => l.label === "Total usage")).toMatchObject({ used: 33, limit: 100 })
+      expect(result.lines.find((l) => l.label === "Build Models")).toBeUndefined()
+      expect(result.lines.find((l) => l.label === "Other Models")).toBeUndefined()
+      expect(result.lines.find((l) => l.label === "Credits")).toMatchObject({ type: "text", value: "$0 left" })
+      expect(result.lines.find((l) => l.label === "On-demand")).toMatchObject({
+        type: "progress",
+        used: 18.5,
+        limit: 50,
+      })
+      const calledUrls = ctx.host.http.request.mock.calls.map((c) => String(c[0].url))
+      expect(calledUrls.some((u) => u.includes("GetCreditGrantsBalance"))).toBe(false)
+      expect(calledUrls.some((u) => u.includes("GetSandUsageStatus"))).toBe(false)
+    })
   })
 })
