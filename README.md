@@ -68,7 +68,7 @@ Linux **CLI-only** without a desktop package: add `INSTALL_MODE=cli` to the firs
 | Provider | Docs |
 |----------|------|
 | Amp | [amp](docs/providers/amp.md) |
-| Antigravity / Antigravity CLI / Antigravity IDE | [antigravity](docs/providers/antigravity.md) · [cli](docs/providers/antigravity-cli.md) · [ide](docs/providers/antigravity-ide.md) |
+| Antigravity | [antigravity](docs/providers/antigravity.md) (unified IDE + CLI) |
 | Claude | [claude](docs/providers/claude.md) |
 | Codex | [codex](docs/providers/codex.md) |
 | Command Code | [command-code](docs/providers/command-code.md) |

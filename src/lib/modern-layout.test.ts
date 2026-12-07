@@ -180,17 +180,16 @@ describe("classic ↔ modern dashboard sync", () => {
 
     expect(layout.placedMetricIds).toEqual([
       metricId("antigravity", "Session"),
-      metricId("antigravity-cli", "Other 5h"),
+      metricId("antigravity", "Other 5h"),
       metricId("antigravity:work", "Session"),
-      metricId("antigravity-ide", "Gemini Pro"),
     ])
     expect(layout.metricOrderByProvider.antigravity).toEqual([
       metricId("antigravity", "Session"),
       metricId("antigravity", "Other 5h"),
     ])
     expect(layout.pinnedMetricIds).toEqual([
-      metricId("antigravity-cli", "Session"),
-      metricId("antigravity-cli", "Other 5h"),
+      metricId("antigravity", "Session"),
+      metricId("antigravity", "Other 5h"),
     ])
   })
 

@@ -48,6 +48,7 @@ import {
   loadUsageAlertThreshold,
   loadMenubarIconStyle,
   migrateLegacyTraySettings,
+  migrateAntigravityProviders,
   migrateWindsurfToDevin,
   loadPreferMenubarWeeklyLimit,
   loadPluginSettings,
@@ -186,7 +187,9 @@ export function useSettingsBootstrap({
         setPluginsMeta(availablePlugins)
 
         const storedSettings = await loadPluginSettings()
-        const migratedSettings = migrateWindsurfToDevin(storedSettings)
+        const migratedSettings = migrateAntigravityProviders(
+          migrateWindsurfToDevin(storedSettings),
+        )
 
         let onboardingDone = false
         try {

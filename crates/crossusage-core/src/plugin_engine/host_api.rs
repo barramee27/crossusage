@@ -2939,7 +2939,7 @@ fn classify_agy_usage_error(stderr: &str) -> &'static str {
 }
 
 fn run_agy_usage(plugin_id: &str) -> serde_json::Value {
-    if plugin_id != "antigravity-cli" && plugin_id != "antigravity" {
+    if plugin_id != "antigravity" {
         return serde_json::json!({ "status": "runner_failed" });
     }
     let Some(program) = resolve_agy_runner() else {

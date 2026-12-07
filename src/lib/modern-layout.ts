@@ -1,7 +1,10 @@
 import { metricId, metricIdPrefix, migrateMetricId, parseMetricId } from "@/lib/metric-id"
 import type { PluginSettings } from "@/lib/settings"
 import type { MetricDescriptor } from "@/lib/metric-registry"
-import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration"
+import {
+  migrateAntigravityLineLabel,
+  migrateAntigravityProviderId,
+} from "@/lib/antigravity-label-migration"
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration"
 
 export const MAX_PINS_PER_PROVIDER = 2
@@ -75,28 +78,36 @@ export function normalizeModernLayout(raw: unknown): ModernLayoutState {
     const normalized = migrateMetricId(id)
     const parsed = parseMetricId(normalized)
     if (!parsed) return normalized
+    const targetPluginId = migrateAntigravityProviderId(parsed.pluginId)
     return metricId(
-      parsed.pluginId,
+      targetPluginId,
       migrateCursorLineLabel(
-        parsed.pluginId,
+        targetPluginId,
         migrateAntigravityLineLabel(parsed.pluginId, parsed.lineLabel),
       ),
     )
   }
-  const metricIdArray = (v: unknown): string[] => strArray(v).map(migrateStoredMetricId)
+  const metricIdArray = (v: unknown): string[] =>
+    Array.from(new Set(strArray(v).map(migrateStoredMetricId)))
   const metricOrder: Record<string, string[]> = {}
   if (o.metricOrderByProvider && typeof o.metricOrderByProvider === "object") {
     for (const [k, v] of Object.entries(o.metricOrderByProvider as Record<string, unknown>)) {
-      metricOrder[k] = metricIdArray(v)
+      const targetKey = migrateAntigravityProviderId(k)
+      const next = metricIdArray(v)
+      metricOrder[targetKey] = metricOrder[targetKey]
+        ? Array.from(new Set([...metricOrder[targetKey], ...next]))
+        : next
     }
   }
   return {
     placedMetricIds: metricIdArray(o.placedMetricIds),
-    providerOrder: strArray(o.providerOrder),
+    providerOrder: Array.from(new Set(strArray(o.providerOrder).map(migrateAntigravityProviderId))),
     metricOrderByProvider: metricOrder,
     pinnedMetricIds: metricIdArray(o.pinnedMetricIds),
     trayFocusProviderId:
-      typeof o.trayFocusProviderId === "string" ? o.trayFocusProviderId : null,
+      typeof o.trayFocusProviderId === "string"
+        ? migrateAntigravityProviderId(o.trayFocusProviderId)
+        : null,
     initialized: o.initialized === true,
   }
 }

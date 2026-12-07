@@ -9,8 +9,8 @@ if [[ ! -x "$CLI" ]]; then
   cargo build -p crossusage-cli --manifest-path "$ROOT/Cargo.toml"
 fi
 
-echo "== crossusage-cli probe antigravity-cli =="
-"$CLI" probe antigravity-cli --json | python3 -c "
+echo "== crossusage-cli probe antigravity =="
+"$CLI" probe antigravity --json | python3 -c "
 import json, sys
 d = json.load(sys.stdin)[0]
 err = next((l for l in d.get('lines', []) if l.get('label') == 'Error'), None)
@@ -26,7 +26,7 @@ for l in d.get('lines', []):
 if curl -sf --max-time 2 http://127.0.0.1:6736/v1/usage >/dev/null 2>&1; then
   echo ""
   echo "== curl local HTTP API (restart tauri:dev if 204 until next probe) =="
-  curl -sS http://127.0.0.1:6736/v1/usage/antigravity-cli | python3 -c "
+  curl -sS http://127.0.0.1:6736/v1/usage/antigravity | python3 -c "
 import json, sys
 raw = sys.stdin.read().strip()
 if not raw:

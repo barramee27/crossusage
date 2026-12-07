@@ -47,6 +47,7 @@ import {
   loadUsageAlertSound,
   loadUsageAlertThreshold,
   migrateLegacyTraySettings,
+  migrateAntigravityProviders,
   migrateWindsurfToDevin,
   loadThemeMode,
   loadReduceAnimations,
@@ -314,7 +315,28 @@ describe("settings", () => {
       antigravity: ["Session", "Other 5h"],
       "antigravity-cli": ["Session", "Other 5h"],
       "antigravity:work": ["Session", "Other 5h"],
-      "antigravity-ide": ["Gemini Pro", "Claude"],
+      "antigravity-ide": ["Session", "Other 5h"],
+    })
+  })
+
+  it("consolidates legacy antigravity-cli and antigravity-ide settings into antigravity", () => {
+    const migrated = migrateAntigravityProviders({
+      order: ["claude", "antigravity-cli", "antigravity-ide"],
+      disabled: ["antigravity-ide"],
+      trayLines: {
+        "antigravity-cli": ["Gemini 3 Pro", "Claude"],
+      },
+      providerInstances: {
+        "antigravity-cli:work": { baseProviderId: "antigravity-cli", label: "Work" },
+      },
+    })
+    expect(migrated.order).toEqual(["claude", "antigravity"])
+    expect(migrated.disabled).toEqual([])
+    expect(migrated.trayLines).toEqual({
+      antigravity: ["Session", "Other 5h"],
+    })
+    expect(migrated.providerInstances).toEqual({
+      "antigravity:work": { baseProviderId: "antigravity", label: "Work" },
     })
   })
 

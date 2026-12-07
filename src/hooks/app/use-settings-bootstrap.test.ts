@@ -147,6 +147,7 @@ vi.mock("@/lib/settings", () => ({
   loadAppLocale: loadAppLocaleMock,
   loadDisplayCurrency: loadDisplayCurrencyMock,
   migrateLegacyTraySettings: migrateLegacyTraySettingsMock,
+  migrateAntigravityProviders: vi.fn((settings) => settings),
   migrateWindsurfToDevin: migrateWindsurfToDevinMock,
   mergeStoredProviderAccounts: mergeStoredProviderAccountsMock,
   normalizePluginSettings: normalizePluginSettingsMock,

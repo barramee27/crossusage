@@ -358,18 +358,32 @@
     if (!ctx.host.keychain || typeof ctx.host.keychain.readGenericPassword !== "function") {
       return null
     }
+    var raw = null
     try {
-      var raw = ctx.host.keychain.readGenericPassword(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT)
-      var accessToken = extractAgyAccessToken(ctx, raw)
-      if (!accessToken) return null
-      return {
-        accessToken: accessToken,
-        refreshToken: extractAgyRefreshToken(ctx, raw),
-      }
+      raw = ctx.host.keychain.readGenericPassword(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT)
     } catch (e) {
-      ctx.host.log.info("agy keychain read failed: " + String(e))
-      return null
+      ctx.host.log.info("agy account keychain read failed: " + String(e))
     }
+    if (!raw) {
+      try {
+        raw = ctx.host.keychain.readGenericPassword(AGY_KEYCHAIN_SERVICE)
+      } catch (e) {
+        ctx.host.log.info("agy service keychain read failed: " + String(e))
+        return null
+      }
+    }
+    var accessToken = extractAgyAccessToken(ctx, raw)
+    if (!accessToken) return null
+    return {
+      accessToken: accessToken,
+      refreshToken: extractAgyRefreshToken(ctx, raw),
+    }
+  }
+
+  function lsOsProperty(ctx) {
+    var p = ctx.app && ctx.app.platform
+    if (p === "linux" || p === "windows" || p === "macos") return p
+    return "macos"
   }
 
   // --- LS discovery ---
@@ -408,7 +422,7 @@
             extensionVersion: "unknown",
             ide: "antigravity",
             ideVersion: "unknown",
-            os: "macos",
+            os: lsOsProperty(ctx),
           },
         },
       }),
@@ -481,12 +495,19 @@
   var QUOTA_WEEKLY_MS = 7 * 24 * 60 * 60 * 1000
 
   var SUMMARY_BUCKETS = [
-    { bucketId: "gemini-5h", label: "Session", periodMs: QUOTA_PERIOD_MS },
-    { bucketId: "gemini-weekly", label: "Weekly", periodMs: QUOTA_WEEKLY_MS },
-    { bucketId: "gemini-argon-wtu-weekly", label: "Argon Weekly", periodMs: QUOTA_WEEKLY_MS },
-    { bucketId: "3p-5h", label: "Other 5h", periodMs: QUOTA_PERIOD_MS },
-    { bucketId: "3p-weekly", label: "Other Weekly", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "gemini-5h", window: "5h", label: "Session", periodMs: QUOTA_PERIOD_MS },
+    { bucketId: "gemini-weekly", window: "weekly", label: "Weekly", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "gemini-argon-wtu-weekly", window: "weekly", label: "Argon Weekly", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "3p-5h", window: "5h", label: "Other 5h", periodMs: QUOTA_PERIOD_MS },
+    { bucketId: "3p-weekly", window: "weekly", label: "Other Weekly", periodMs: QUOTA_WEEKLY_MS },
   ]
+
+  function parseResetTimeIgnoringEpoch(value) {
+    if (typeof value !== "string" || !value.trim()) return undefined
+    var ms = Date.parse(value)
+    if (!Number.isFinite(ms) || ms <= 0) return undefined
+    return value
+  }
 
   function modelLine(ctx, label, remainingFraction, resetTime, periodMs) {
     var duration = typeof periodMs === "number" ? periodMs : QUOTA_PERIOD_MS
@@ -497,10 +518,77 @@
       used: used,
       limit: 100,
       format: { kind: "percent" },
-      resetsAt: resetTime || undefined,
+      resetsAt: parseResetTimeIgnoringEpoch(resetTime),
       periodDurationMs: duration,
       color: "#4285F4",
     })
+  }
+
+  function parseAgyCliUsage(ctx, payload) {
+    if (!payload || typeof payload !== "object") return null
+    if (payload.status !== "SUCCESS") return null
+    var command = payload.command
+    if (!command || typeof command !== "object" || command.name !== "usage") return null
+    var groups = command.data && command.data.groups
+    if (!Array.isArray(groups)) return null
+
+    var pooled = {}
+    for (var gi = 0; gi < groups.length; gi++) {
+      var buckets = groups[gi] && groups[gi].buckets
+      if (!Array.isArray(buckets)) continue
+      for (var bi = 0; bi < buckets.length; bi++) {
+        var bucket = buckets[bi]
+        if (!bucket || typeof bucket !== "object") continue
+        if (bucket.disabled === true) continue
+        var id = typeof bucket.id === "string" ? bucket.id : ""
+        if (!id || pooled[id]) continue
+        var spec = null
+        for (var si = 0; si < SUMMARY_BUCKETS.length; si++) {
+          if (SUMMARY_BUCKETS[si].bucketId === id) {
+            spec = SUMMARY_BUCKETS[si]
+            break
+          }
+        }
+        if (!spec) continue
+        if (typeof bucket.window === "string" && bucket.window !== spec.window) continue
+        var frac = bucket.remaining_fraction
+        if (typeof frac !== "number" || !Number.isFinite(frac) || frac < 0 || frac > 1) continue
+        pooled[id] = {
+          fraction: frac,
+          resetTime: parseResetTimeIgnoringEpoch(bucket.reset_time),
+          periodMs: spec.periodMs,
+          label: spec.label,
+        }
+      }
+    }
+
+    var lines = []
+    for (var i = 0; i < SUMMARY_BUCKETS.length; i++) {
+      var entry = pooled[SUMMARY_BUCKETS[i].bucketId]
+      if (!entry) continue
+      lines.push(modelLine(ctx, entry.label, entry.fraction, entry.resetTime, entry.periodMs))
+    }
+    return lines.length > 0 ? lines : null
+  }
+
+  function probeAgyCliUsage(ctx) {
+    if (!ctx.host.agy || typeof ctx.host.agy.usage !== "function") return null
+    var injected = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
+    if (injected && injected.accessToken) return null
+    try {
+      var res = ctx.host.agy.usage()
+      if (!res || typeof res !== "object") return null
+      if (res.status === "ok" && res.data) {
+        var lines = parseAgyCliUsage(ctx, res.data)
+        if (lines && lines.length > 0) {
+          ctx.host.log.info("antigravity quota loaded via `agy usage --json`")
+          return { plan: null, lines: lines }
+        }
+      }
+    } catch (e) {
+      ctx.host.log.warn("antigravity `agy usage --json` failed: " + String(e))
+    }
+    return null
   }
 
   function parseQuotaSummary(ctx, data) {
@@ -979,6 +1067,9 @@
 
     var agyLsResult = probeAgyLs(ctx)
     if (agyLsResult) return agyLsResult
+
+    var agyCliResult = probeAgyCliUsage(ctx)
+    if (agyCliResult) return agyCliResult
 
     var dbTokenCandidates = loadOAuthTokenCandidates(ctx)
 

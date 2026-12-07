@@ -15,8 +15,23 @@ export function isAntigravitySummaryProviderId(providerId: string): boolean {
     providerId === "antigravity" ||
     providerId.startsWith("antigravity:") ||
     providerId === "antigravity-cli" ||
-    providerId.startsWith("antigravity-cli:")
+    providerId.startsWith("antigravity-cli:") ||
+    providerId === "antigravity-ide" ||
+    providerId.startsWith("antigravity-ide:")
   )
+}
+
+export function migrateAntigravityProviderId(providerId: string): string {
+  if (providerId === "antigravity-cli" || providerId === "antigravity-ide") {
+    return "antigravity"
+  }
+  if (providerId.startsWith("antigravity-cli:")) {
+    return "antigravity:" + providerId.slice("antigravity-cli:".length)
+  }
+  if (providerId.startsWith("antigravity-ide:")) {
+    return "antigravity:" + providerId.slice("antigravity-ide:".length)
+  }
+  return providerId
 }
 
 export function migrateAntigravityLineLabel(providerId: string, lineLabel: string): string {

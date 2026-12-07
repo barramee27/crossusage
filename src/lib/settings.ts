@@ -1,7 +1,10 @@
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
 import { normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
-import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
+import {
+  migrateAntigravityLineLabel,
+  migrateAntigravityProviderId,
+} from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
 import {
   DEFAULT_APP_LOCALE,
@@ -308,6 +311,78 @@ export function migrateWindsurfToDevin(settings: PluginSettings): PluginSettings
     ...settings,
     order,
     disabled: Array.from(new Set(disabled)),
+  };
+}
+
+/**
+ * Consolidates legacy `antigravity-cli` and `antigravity-ide` settings into the
+ * single unified `antigravity` provider (IDE + CLI share the same account quota).
+ */
+export function migrateAntigravityProviders(settings: PluginSettings): PluginSettings {
+  const legacyIds = ["antigravity-cli", "antigravity-ide"];
+  const hasAnyLegacy =
+    settings.order.some((id) => legacyIds.includes(id) || id.startsWith("antigravity-cli:") || id.startsWith("antigravity-ide:")) ||
+    settings.disabled.some((id) => legacyIds.includes(id) || id.startsWith("antigravity-cli:") || id.startsWith("antigravity-ide:")) ||
+    Object.keys(settings.trayLines ?? {}).some((id) => legacyIds.includes(id) || id.startsWith("antigravity-cli:") || id.startsWith("antigravity-ide:")) ||
+    Object.keys(settings.providerInstances ?? {}).some(
+      (id) =>
+        id.startsWith("antigravity-cli:") ||
+        id.startsWith("antigravity-ide:") ||
+        legacyIds.includes(settings.providerInstances?.[id]?.baseProviderId ?? "")
+    );
+
+  if (!hasAnyLegacy) return settings;
+
+  const wasAnyBaseEnabled = ["antigravity", ...legacyIds].some(
+    (id) => settings.order.includes(id) && !settings.disabled.includes(id)
+  );
+  const hadBaseAntigravity = settings.order.includes("antigravity");
+  const allLegacyDisabled = legacyIds.every(
+    (id) => !settings.order.includes(id) || settings.disabled.includes(id)
+  );
+
+  const order = Array.from(
+    new Set(settings.order.map((id) => migrateAntigravityProviderId(id)))
+  );
+  let disabled = Array.from(
+    new Set(settings.disabled.map((id) => migrateAntigravityProviderId(id)))
+  );
+
+  if (wasAnyBaseEnabled) {
+    disabled = disabled.filter((id) => id !== "antigravity");
+  } else if (!hadBaseAntigravity && allLegacyDisabled && !disabled.includes("antigravity")) {
+    disabled.push("antigravity");
+  }
+
+  const trayLines: Record<string, string[]> = {};
+  for (const [key, lines] of Object.entries(settings.trayLines ?? {})) {
+    const nextKey = migrateAntigravityProviderId(key);
+    const migrated = Array.isArray(lines)
+      ? lines.map((l) => migrateAntigravityLineLabel(key, l))
+      : lines;
+    if (!trayLines[nextKey]) {
+      trayLines[nextKey] = Array.isArray(migrated) ? Array.from(new Set(migrated)) : migrated;
+    } else if (key === nextKey && Array.isArray(migrated)) {
+      // Explicit `antigravity` preference wins over legacy `antigravity-cli`/`antigravity-ide`
+      trayLines[nextKey] = Array.from(new Set(migrated));
+    }
+  }
+
+  const providerInstances: Record<string, ProviderInstanceSettings> = {};
+  for (const [id, inst] of Object.entries(settings.providerInstances ?? {})) {
+    const nextId = migrateAntigravityProviderId(id);
+    const nextBase = migrateAntigravityProviderId(inst.baseProviderId);
+    if (!providerInstances[nextId] || id === nextId) {
+      providerInstances[nextId] = { ...inst, baseProviderId: nextBase };
+    }
+  }
+
+  return {
+    ...settings,
+    order,
+    disabled,
+    trayLines,
+    providerInstances,
   };
 }
 
