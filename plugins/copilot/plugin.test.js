@@ -889,4 +889,25 @@ describe("copilot plugin", () => {
     expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
     expect(ctx.host.keychain.deleteGenericPassword).not.toHaveBeenCalled();
   });
+
+  it("does not overwrite cached keychain token when gh-cli succeeds after a non-auth fallback", async () => {
+    const ctx = makePluginTestContext();
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "OpenUsage-copilot") return JSON.stringify({ token: "ghu_cached_429" });
+      if (service === "gh:github.com") return "ghu_gh_cli_fallback";
+      return null;
+    });
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.headers.Authorization === "token ghu_cached_429") {
+        return { status: 429, bodyText: "" };
+      }
+      return { status: 200, bodyText: JSON.stringify(makeUsageResponse()) };
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
+    expect(ctx.host.keychain.writeGenericPassword).not.toHaveBeenCalled();
+    expect(ctx.host.keychain.deleteGenericPassword).not.toHaveBeenCalled();
+  });
 });

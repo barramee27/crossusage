@@ -575,7 +575,7 @@
       throw "Token invalid. Run `gh auth login` to re-authenticate.";
     }
 
-    if (source === "gh-cli") {
+    if (source === "gh-cli" && !lastNonAuthFailure) {
       saveToken(ctx, token, host);
     }
 
