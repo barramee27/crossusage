@@ -674,4 +674,122 @@ describe("copilot plugin", () => {
       "OpenUsage works with GitHub Enterprise on GHE.com. Enter an address like octocorp.ghe.com.",
     );
   });
+
+  it("prefers gh:<host> enterprise login over untagged provider-account token when GH_HOST is set", async () => {
+    const ctx = makePluginTestContext();
+    ctx.util.readProviderCredential = () => ({ accessToken: "gho_personal_github_com" });
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "octocorp.ghe.com" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "gh:octocorp.ghe.com") return "ghu_enterprise";
+      return null;
+    });
+    mockUsageOk(ctx);
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    const call = ctx.host.http.request.mock.calls[0][0];
+    expect(call.url).toBe("https://api.octocorp.ghe.com/copilot_internal/user");
+    expect(call.headers.Authorization).toBe("token ghu_enterprise");
+  });
+
+  it("uses untagged provider-account token for GHE.com when no host-scoped login exists", async () => {
+    const ctx = makePluginTestContext();
+    ctx.util.readProviderCredential = () => ({ accessToken: "ghu_pasted_enterprise" });
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "octocorp.ghe.com" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "OpenUsage-copilot") {
+        return JSON.stringify({ token: "gho_cached_github_com" });
+      }
+      return null;
+    });
+    mockUsageOk(ctx);
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    const call = ctx.host.http.request.mock.calls[0][0];
+    expect(call.url).toBe("https://api.octocorp.ghe.com/copilot_internal/user");
+    expect(call.headers.Authorization).toBe("token ghu_pasted_enterprise");
+    expect(ctx.host.keychain.writeGenericPassword).not.toHaveBeenCalled();
+  });
+
+  it("falls back to provider-account token on GHE.com when gh:<host> token is invalid", async () => {
+    const ctx = makePluginTestContext();
+    ctx.util.readProviderCredential = () => ({ accessToken: "ghu_pasted_enterprise" });
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "octocorp.ghe.com" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "gh:octocorp.ghe.com") return "ghu_stale_enterprise";
+      return null;
+    });
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.headers.Authorization === "token ghu_stale_enterprise") {
+        return { status: 401, bodyText: "" };
+      }
+      return { status: 200, bodyText: JSON.stringify(makeUsageResponse()) };
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(2);
+    expect(ctx.host.http.request.mock.calls[1][0].headers.Authorization).toBe(
+      "token ghu_pasted_enterprise",
+    );
+  });
+
+  it("falls back to gh CLI keychain when base provider-account token returns 401/403", async () => {
+    const ctx = makePluginTestContext();
+    ctx.util.readProviderCredential = () => ({ accessToken: "gho_stale_provider" });
+    setGhCliKeychain(ctx, "gho_fresh_gh");
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.headers.Authorization === "token gho_stale_provider") {
+        return { status: 401, bodyText: "" };
+      }
+      return { status: 200, bodyText: JSON.stringify(makeUsageResponse()) };
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(2);
+    expect(ctx.host.http.request.mock.calls[1][0].headers.Authorization).toBe(
+      "token gho_fresh_gh",
+    );
+  });
+
+  it("does not fall back to global gh keychain for extra account instances", async () => {
+    const ctx = makePluginTestContext();
+    ctx.account = {
+      instanceId: "copilot:work",
+      baseProviderId: "copilot",
+      label: "Work",
+    };
+    ctx.util.readProviderCredential = () => ({ accessToken: "gho_bad_work" });
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "octocorp.ghe.com" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "gh:octocorp.ghe.com") return "ghu_enterprise";
+      return null;
+    });
+    ctx.host.http.request.mockReturnValue({ status: 401, bodyText: "" });
+
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow(
+      "Token invalid. Run `gh auth login` to re-authenticate.",
+    );
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    expect(ctx.host.http.request.mock.calls[0][0].headers.Authorization).toBe(
+      "token gho_bad_work",
+    );
+  });
 });

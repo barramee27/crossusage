@@ -151,21 +151,80 @@
     return null;
   }
 
-  function loadToken(ctx, host) {
-    const credential = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
+  function isExtraAccountInstance(ctx) {
+    const account = ctx.account;
+    return !!(
+      account &&
+      account.instanceId &&
+      account.baseProviderId &&
+      account.instanceId !== account.baseProviderId
+    );
+  }
+
+  function loadTokenFromProviderAccount(ctx) {
+    const credential =
+      ctx.util.readProviderCredential && ctx.util.readProviderCredential();
     if (credential && (credential.accessToken || credential.sessionKey)) {
-      ctx.host.log.info("token loaded from provider account")
       return {
         token: credential.accessToken || credential.sessionKey,
         domain: credential.domain || null,
         source: "provider-account",
+      };
+    }
+    return null;
+  }
+
+  function buildTokenLoaders(ctx, host) {
+    const expectedHost = host || DEFAULT_GITHUB_HOST;
+    const providerCred = loadTokenFromProviderAccount(ctx);
+    const extraAccount = isExtraAccountInstance(ctx);
+
+    function providerLoader(cred) {
+      return function () {
+        ctx.host.log.info("token loaded from provider account");
+        return cred;
+      };
+    }
+
+    if (extraAccount) {
+      return providerCred ? [providerLoader(providerCred)] : [];
+    }
+
+    let usableProviderCred = providerCred;
+    let providerMatchesHost = false;
+    if (providerCred && providerCred.domain) {
+      const normalized = normalizeGitHubHost(providerCred.domain);
+      if (!normalized) {
+        throw INVALID_DOMAIN_MESSAGE;
+      }
+      if (expectedHost === DEFAULT_GITHUB_HOST || normalized === expectedHost) {
+        providerMatchesHost = true;
+      } else {
+        usableProviderCred = null;
       }
     }
-    return (
-      loadTokenFromKeychain(ctx, host) ||
-      loadTokenFromGhCli(ctx, host) ||
-      loadTokenFromStateFile(ctx, host)
-    );
+
+    const preferProvider =
+      usableProviderCred &&
+      (expectedHost === DEFAULT_GITHUB_HOST || providerMatchesHost);
+
+    const loaders = [];
+    if (preferProvider) {
+      loaders.push(providerLoader(usableProviderCred));
+    }
+    loaders.push(function () {
+      return loadTokenFromKeychain(ctx, expectedHost);
+    });
+    loaders.push(function () {
+      return loadTokenFromGhCli(ctx, expectedHost);
+    });
+    loaders.push(function () {
+      return loadTokenFromStateFile(ctx, expectedHost);
+    });
+    if (usableProviderCred && !preferProvider) {
+      loaders.push(providerLoader(usableProviderCred));
+    }
+    return loaders;
   }
 
   function fetchUsage(ctx, token, host) {
@@ -418,53 +477,73 @@
 
   function probe(ctx) {
     const configuredHost = resolveConfiguredHost(ctx);
-    const cred = loadToken(ctx, configuredHost);
-    if (!cred) {
-      throw "Not logged in. Run `gh auth login` first.";
-    }
+    const loaders = buildTokenLoaders(ctx, configuredHost);
 
     let host = configuredHost;
-    if (cred.domain) {
-      const normalizedCredDomain = normalizeGitHubHost(cred.domain);
-      if (!normalizedCredDomain) {
-        throw INVALID_DOMAIN_MESSAGE;
+    let token = null;
+    let source = null;
+    let resp = null;
+    let triedAny = false;
+    const triedTokens = {};
+
+    for (let i = 0; i < loaders.length; i++) {
+      const cred = loaders[i]();
+      if (!cred || !cred.token) continue;
+
+      let credHost = configuredHost;
+      if (cred.domain) {
+        const normalizedCredDomain = normalizeGitHubHost(cred.domain);
+        if (!normalizedCredDomain) {
+          throw INVALID_DOMAIN_MESSAGE;
+        }
+        credHost = normalizedCredDomain;
       }
-      host = normalizedCredDomain;
-    }
 
-    let token = cred.token;
-    let source = cred.source;
+      const attemptKey = credHost + "\0" + cred.token;
+      if (triedTokens[attemptKey]) {
+        if (cred.source === "keychain") {
+          clearCachedToken(ctx);
+        }
+        continue;
+      }
+      triedTokens[attemptKey] = true;
+      const isFallback = triedAny;
+      triedAny = true;
 
-    let resp;
-    try {
-      resp = fetchUsage(ctx, token, host);
-    } catch (e) {
-      ctx.host.log.error("usage request exception: " + String(e));
-      throw "Usage request failed. Check your connection.";
-    }
+      let attemptResp;
+      try {
+        attemptResp = fetchUsage(ctx, cred.token, credHost);
+      } catch (e) {
+        ctx.host.log.error(
+          (isFallback ? "fallback usage request exception: " : "usage request exception: ") +
+            String(e),
+        );
+        throw "Usage request failed. Check your connection.";
+      }
 
-    if (resp.status === 401 || resp.status === 403) {
+      host = credHost;
+      token = cred.token;
+      source = cred.source;
+      resp = attemptResp;
+
+      if (resp.status !== 401 && resp.status !== 403) {
+        break;
+      }
+
       if (source === "keychain") {
         ctx.host.log.info("cached token invalid, trying fallback sources");
         clearCachedToken(ctx);
-        const fallback = loadTokenFromGhCli(ctx, host);
-        if (fallback) {
-          try {
-            resp = fetchUsage(ctx, fallback.token, host);
-          } catch (e) {
-            ctx.host.log.error("fallback usage request exception: " + String(e));
-            throw "Usage request failed. Check your connection.";
-          }
-          if (resp.status >= 200 && resp.status < 300) {
-            saveToken(ctx, fallback.token, host);
-            token = fallback.token;
-            source = fallback.source;
-          }
-        }
+      } else {
+        ctx.host.log.info("token from " + source + " invalid, trying fallback sources");
       }
-      if (resp.status === 401 || resp.status === 403) {
-        throw "Token invalid. Run `gh auth login` to re-authenticate.";
-      }
+    }
+
+    if (!triedAny) {
+      throw "Not logged in. Run `gh auth login` first.";
+    }
+
+    if (resp.status === 401 || resp.status === 403) {
+      throw "Token invalid. Run `gh auth login` to re-authenticate.";
     }
 
     if (resp.status < 200 || resp.status >= 300) {
