@@ -1041,7 +1041,7 @@ pub(crate) fn resolve_log_file_path(app_handle: &tauri::AppHandle) -> Result<Str
 }
 
 #[tauri::command]
-fn codex_claim_reset_credit(
+async fn codex_claim_reset_credit(
     state: tauri::State<'_, Mutex<AppState>>,
     app_handle: tauri::AppHandle,
     expires_at_iso: String,
@@ -1066,76 +1066,80 @@ fn codex_claim_reset_credit(
         )
     };
 
-    let account = provider_accounts::get_account(&app_data_dir, &instance_id)
-        .ok()
-        .flatten();
-    let base_provider_id = account
-        .as_ref()
-        .map(|entry| entry.base_provider_id.clone())
-        .filter(|base| !base.is_empty())
-        .unwrap_or_else(|| {
-            instance_id
-                .split_once(':')
-                .map(|(base, _)| base.to_string())
-                .unwrap_or_else(|| {
-                    if instance_id.starts_with("codex") {
-                        "codex".to_string()
-                    } else {
-                        instance_id.clone()
-                    }
-                })
+    tauri::async_runtime::spawn_blocking(move || {
+        let account = provider_accounts::get_account(&app_data_dir, &instance_id)
+            .ok()
+            .flatten();
+        let base_provider_id = account
+            .as_ref()
+            .map(|entry| entry.base_provider_id.clone())
+            .filter(|base| !base.is_empty())
+            .unwrap_or_else(|| {
+                instance_id
+                    .split_once(':')
+                    .map(|(base, _)| base.to_string())
+                    .unwrap_or_else(|| {
+                        if instance_id.starts_with("codex") {
+                            "codex".to_string()
+                        } else {
+                            instance_id.clone()
+                        }
+                    })
+            });
+
+        if !matches!(base_provider_id.as_str(), "codex" | "claude" | "zai") {
+            return Err(format!(
+                "reset credit claim is not supported for {}",
+                base_provider_id
+            ));
+        }
+
+        let plugin = plugins
+            .into_iter()
+            .find(|p| p.manifest.id == base_provider_id)
+            .ok_or_else(|| format!("{} plugin not loaded", base_provider_id))?;
+
+        let credential = account
+            .as_ref()
+            .map(|entry| entry.credential.clone())
+            .filter(|credential| !credential.is_empty());
+        let label = account
+            .as_ref()
+            .map(|entry| entry.label.clone())
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| instance_id.clone());
+        let account_context = provider_accounts::ProviderAccountContext {
+            instance_id: instance_id.clone(),
+            base_provider_id,
+            label,
+            credential,
+            store_path: Some(provider_accounts::store_path(&app_data_dir)),
+        };
+
+        let mut args = serde_json::json!({
+            "expiresAtIso": expires_at_iso,
+            "redeemRequestId": redeem_request_id,
         });
-
-    if !matches!(base_provider_id.as_str(), "codex" | "claude" | "zai") {
-        return Err(format!(
-            "reset credit claim is not supported for {}",
-            base_provider_id
-        ));
-    }
-
-    let plugin = plugins
-        .into_iter()
-        .find(|p| p.manifest.id == base_provider_id)
-        .ok_or_else(|| format!("{} plugin not loaded", base_provider_id))?;
-
-    let credential = account
-        .as_ref()
-        .map(|entry| entry.credential.clone())
-        .filter(|credential| !credential.is_empty());
-    let label = account
-        .as_ref()
-        .map(|entry| entry.label.clone())
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| instance_id.clone());
-    let account_context = provider_accounts::ProviderAccountContext {
-        instance_id: instance_id.clone(),
-        base_provider_id,
-        label,
-        credential,
-        store_path: Some(provider_accounts::store_path(&app_data_dir)),
-    };
-
-    let mut args = serde_json::json!({
-        "expiresAtIso": expires_at_iso,
-        "redeemRequestId": redeem_request_id,
-    });
-    if let Some(id) = claim_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        args["claimId"] = serde_json::Value::String(id.to_string());
-    }
-    if let Some(rt) = reset_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        args["resetType"] = serde_json::Value::String(rt.to_string());
-    }
-    if let Some(gt) = grant_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        args["grantType"] = serde_json::Value::String(gt.to_string());
-    }
-    plugin_engine::runtime::run_plugin_action(
-        &plugin,
-        &app_data_dir,
-        &version,
-        "claimResetCredit",
-        &args.to_string(),
-        Some(account_context),
-    )
+        if let Some(id) = claim_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            args["claimId"] = serde_json::Value::String(id.to_string());
+        }
+        if let Some(rt) = reset_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            args["resetType"] = serde_json::Value::String(rt.to_string());
+        }
+        if let Some(gt) = grant_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            args["grantType"] = serde_json::Value::String(gt.to_string());
+        }
+        plugin_engine::runtime::run_plugin_action(
+            &plugin,
+            &app_data_dir,
+            &version,
+            "claimResetCredit",
+            &args.to_string(),
+            Some(account_context),
+        )
+    })
+    .await
+    .map_err(|e| format!("claim task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1218,8 +1222,10 @@ fn tray_hover_model() -> tray_hover::TrayHoverModel {
 }
 
 #[tauri::command]
-fn get_support_bundle_json(app_handle: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    support_bundle::build_support_bundle(&app_handle)
+async fn get_support_bundle_json(app_handle: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || support_bundle::build_support_bundle(&app_handle))
+        .await
+        .map_err(|e| format!("support bundle task failed: {e}"))?
 }
 
 fn persist_usage_history_enabled(app: &tauri::AppHandle) -> bool {
@@ -1340,7 +1346,7 @@ fn resolve_cursor_usage_stats_target(
 }
 
 #[tauri::command]
-fn query_cursor_usage_stats(
+async fn query_cursor_usage_stats(
     state: tauri::State<'_, Mutex<AppState>>,
     plugin_id: Option<String>,
     instance_id: Option<String>,
@@ -1353,21 +1359,26 @@ fn query_cursor_usage_stats(
         .map_err(|e| e.to_string())?
         .app_data_dir
         .clone();
-    let (resolved_plugin_id, export_account) = resolve_cursor_usage_stats_target(
-        &app_data_dir,
-        plugin_id.as_deref(),
-        instance_id.as_deref(),
-    )?;
 
-    let payload = crossusage_core::cursor_usage_export::query_usage_stats_for_account(
-        &resolved_plugin_id,
-        export_account.as_ref(),
-        since.as_deref(),
-        until.as_deref(),
-        group.as_deref().unwrap_or("model"),
-    )
-    .map_err(|e| e.to_string())?;
-    serde_json::to_value(payload).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved_plugin_id, export_account) = resolve_cursor_usage_stats_target(
+            &app_data_dir,
+            plugin_id.as_deref(),
+            instance_id.as_deref(),
+        )?;
+
+        let payload = crossusage_core::cursor_usage_export::query_usage_stats_for_account(
+            &resolved_plugin_id,
+            export_account.as_ref(),
+            since.as_deref(),
+            until.as_deref(),
+            group.as_deref().unwrap_or("model"),
+        )
+        .map_err(|e| e.to_string())?;
+        serde_json::to_value(payload).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("cursor usage stats task failed: {e}"))?
 }
 
 #[tauri::command]
