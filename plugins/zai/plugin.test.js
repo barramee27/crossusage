@@ -793,5 +793,54 @@ describe("zai plugin", () => {
       subtitle: "1 Session",
     })
   })
+
+  it("does not cache failed reset list responses for an hour", async () => {
+    const ctx = makeCtx()
+    ctx.nowIso = "2026-12-07T10:00:00.000Z"
+    mockEnvWithKey(ctx, "test-key")
+    let resetCalls = 0
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url.includes("subscription")) {
+        return { status: 200, bodyText: JSON.stringify(SUBSCRIPTION_RESPONSE) }
+      }
+      if (opts.url.includes("customer-package-reset/list")) {
+        resetCalls += 1
+        if (resetCalls === 1) {
+          return { status: 503, bodyText: "unavailable" }
+        }
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            success: true,
+            data: {
+              fiveHourResets: [
+                {
+                  recordId: 11,
+                  available: true,
+                  expireTime: "2026-12-08 02:00:00",
+                  grantType: "MONTHLY",
+                },
+              ],
+            },
+          }),
+        }
+      }
+      return { status: 200, bodyText: JSON.stringify(QUOTA_RESPONSE) }
+    })
+
+    const plugin = await loadPlugin()
+    const first = plugin.probe(ctx)
+    expect(resetCalls).toBe(1)
+    expect(first.lines.find((l) => l.label === "Rate Limit Resets")).toBeUndefined()
+
+    // 5 minutes later -> retries instead of serving cached failure
+    ctx.nowIso = "2026-12-07T10:05:00.000Z"
+    const second = plugin.probe(ctx)
+    expect(resetCalls).toBe(2)
+    expect(second.lines.find((l) => l.label === "Rate Limit Resets")).toMatchObject({
+      value: "1 available",
+      subtitle: "1 Session",
+    })
+  })
 })
 

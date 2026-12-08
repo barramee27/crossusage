@@ -834,12 +834,18 @@
     }
   }
 
-  function onDemandSpendCents(reported, limit, remaining) {
+  function onDemandSpendCents(reported, limit, remaining, fallbackReported) {
     for (var i = 0; i < reported.length; i++) {
       if (reported[i] > 0) return reported[i]
     }
-    var inferred = remaining !== null ? Math.max(0, limit - remaining) : 0
-    if (inferred > 0) return inferred
+    if (remaining !== null) {
+      return Math.max(0, limit - remaining)
+    }
+    if (fallbackReported) {
+      for (var j = 0; j < fallbackReported.length; j++) {
+        if (fallbackReported[j] > 0) return fallbackReported[j]
+      }
+    }
     return reported.length > 0 ? reported[0] : 0
   }
 
@@ -1055,10 +1061,12 @@
       const hasTeamSpend = isTeamByShape || (Number.isFinite(pooledUsed) && pooledUsed > 0)
       var budgetLimit = 0
       var spentFields
+      var fallbackSpentFields = []
       var remainingField = null
       if (Number.isFinite(individualLimit) && individualLimit > 0) {
         budgetLimit = individualLimit
-        spentFields = hasTeamSpend ? ["individualUsed"] : ["individualUsed", "totalSpend"]
+        spentFields = ["individualUsed"]
+        if (!hasTeamSpend) fallbackSpentFields = ["totalSpend"]
         remainingField = "individualRemaining"
       } else if (Number.isFinite(pooledLimit) && pooledLimit > 0) {
         budgetLimit = pooledLimit
@@ -1072,11 +1080,17 @@
         var val = readFiniteNumber(su[spentFields[sIdx]])
         if (Number.isFinite(val)) reportedSpent.push(val)
       }
+      var fallbackSpent = []
+      for (var fIdx = 0; fIdx < fallbackSpentFields.length; fIdx++) {
+        var fVal = readFiniteNumber(su[fallbackSpentFields[fIdx]])
+        if (Number.isFinite(fVal)) fallbackSpent.push(fVal)
+      }
       var remainingVal = remainingField !== null ? readFiniteNumber(su[remainingField]) : NaN
       var spent = onDemandSpendCents(
         reportedSpent,
         budgetLimit,
-        Number.isFinite(remainingVal) ? remainingVal : null
+        Number.isFinite(remainingVal) ? remainingVal : null,
+        fallbackSpent
       )
       if (budgetLimit > 0) {
         lines.push(ctx.line.progress({

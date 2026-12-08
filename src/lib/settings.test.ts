@@ -340,6 +340,49 @@ describe("settings", () => {
     })
   })
 
+  it("keeps enabled legacy Antigravity instance settings and merges colliding tray lines", () => {
+    const migratedDisabledFirst = migrateAntigravityProviders({
+      order: ["claude", "antigravity-ide:work", "antigravity-cli:work"],
+      disabled: ["antigravity-ide:work"],
+      trayLines: {
+        "antigravity-ide:work": ["Gemini Pro"],
+        "antigravity-cli:work": ["Claude"],
+      },
+      providerInstances: {
+        "antigravity-ide:work": { baseProviderId: "antigravity-ide", label: "Work IDE" },
+        "antigravity-cli:work": { baseProviderId: "antigravity-cli", label: "Work CLI" },
+      },
+    })
+    expect(migratedDisabledFirst.order).toEqual(["claude", "antigravity:work"])
+    expect(migratedDisabledFirst.disabled).toEqual([])
+    expect(migratedDisabledFirst.trayLines).toEqual({
+      "antigravity:work": ["Claude & GPT 5h"],
+    })
+    expect(migratedDisabledFirst.providerInstances).toEqual({
+      "antigravity:work": { baseProviderId: "antigravity", label: "Work CLI" },
+    })
+
+    const migratedBothEnabled = migrateAntigravityProviders({
+      order: ["antigravity-ide:work", "antigravity-cli:work"],
+      disabled: [],
+      trayLines: {
+        "antigravity-ide:work": ["Gemini Pro"],
+        "antigravity-cli:work": ["Claude"],
+      },
+      providerInstances: {
+        "antigravity-ide:work": { baseProviderId: "antigravity-ide", label: "" },
+        "antigravity-cli:work": { baseProviderId: "antigravity-cli", label: "Work" },
+      },
+    })
+    expect(migratedBothEnabled.disabled).toEqual([])
+    expect(migratedBothEnabled.trayLines).toEqual({
+      "antigravity:work": ["Session", "Claude & GPT 5h"],
+    })
+    expect(migratedBothEnabled.providerInstances).toEqual({
+      "antigravity:work": { baseProviderId: "antigravity", label: "Work" },
+    })
+  })
+
   it("migrates old Cursor Auto/API tray line labels for stable and nightly instances", () => {
     const plugins: PluginMeta[] = [
       { id: "cursor", name: "Cursor", iconUrl: "", lines: [], primaryCandidates: [] },

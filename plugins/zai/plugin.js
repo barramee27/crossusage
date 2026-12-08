@@ -262,12 +262,11 @@
     if (
       resetCache &&
       resetCache.apiKey === apiKey &&
+      Array.isArray(resetCache.resets) &&
       effectiveNowMs - resetCache.fetchedAtMs >= 0 &&
       effectiveNowMs - resetCache.fetchedAtMs < RESET_CACHE_TTL_MS
     ) {
-      return resetCache.resets
-        ? resetCache.resets.filter(function (r) { return r.expiresAtMs > effectiveNowMs })
-        : null
+      return resetCache.resets.filter(function (r) { return r.expiresAtMs > effectiveNowMs })
     }
 
     let resets = null
@@ -288,8 +287,11 @@
       ctx.host.log.warn("reset list request exception: " + String(e))
     }
 
-    resetCache = { apiKey: apiKey, fetchedAtMs: effectiveNowMs, resets: resets }
-    return resets ? resets.filter(function (r) { return r.expiresAtMs > effectiveNowMs }) : null
+    if (resets !== null) {
+      resetCache = { apiKey: apiKey, fetchedAtMs: effectiveNowMs, resets: resets }
+      return resets.filter(function (r) { return r.expiresAtMs > effectiveNowMs })
+    }
+    return null
   }
 
   function probe(ctx) {

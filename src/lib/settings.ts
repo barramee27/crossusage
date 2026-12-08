@@ -333,12 +333,25 @@ export function migrateAntigravityProviders(settings: PluginSettings): PluginSet
 
   if (!hasAnyLegacy) return settings;
 
-  const wasAnyBaseEnabled = ["antigravity", ...legacyIds].some(
-    (id) => settings.order.includes(id) && !settings.disabled.includes(id)
+  const originalOrderSet = new Set(settings.order);
+  const originalDisabledSet = new Set(settings.disabled);
+  const originalInstanceKeys = new Set(Object.keys(settings.providerInstances ?? {}));
+  const isSourceEnabled = (id: string): boolean =>
+    (originalOrderSet.has(id) || originalInstanceKeys.has(id)) && !originalDisabledSet.has(id);
+
+  const enabledTargets = new Set<string>();
+  for (const id of [...settings.order, ...Object.keys(settings.providerInstances ?? {})]) {
+    if (isSourceEnabled(id)) {
+      enabledTargets.add(migrateAntigravityProviderId(id));
+    }
+  }
+
+  const hadBaseAntigravity = originalOrderSet.has("antigravity");
+  const hadLegacyBase = legacyIds.some(
+    (id) => originalOrderSet.has(id) || originalDisabledSet.has(id)
   );
-  const hadBaseAntigravity = settings.order.includes("antigravity");
   const allLegacyDisabled = legacyIds.every(
-    (id) => !settings.order.includes(id) || settings.disabled.includes(id)
+    (id) => !originalOrderSet.has(id) || originalDisabledSet.has(id)
   );
 
   const order = Array.from(
@@ -346,34 +359,66 @@ export function migrateAntigravityProviders(settings: PluginSettings): PluginSet
   );
   let disabled = Array.from(
     new Set(settings.disabled.map((id) => migrateAntigravityProviderId(id)))
-  );
+  ).filter((id) => !enabledTargets.has(id));
 
-  if (wasAnyBaseEnabled) {
-    disabled = disabled.filter((id) => id !== "antigravity");
-  } else if (!hadBaseAntigravity && allLegacyDisabled && !disabled.includes("antigravity")) {
+  if (
+    !enabledTargets.has("antigravity") &&
+    !hadBaseAntigravity &&
+    hadLegacyBase &&
+    allLegacyDisabled &&
+    !disabled.includes("antigravity")
+  ) {
     disabled.push("antigravity");
   }
 
+  const mergeTrayLineArrays = (existing: string[], incoming: string[]): string[] => {
+    const combined = Array.from(new Set([...existing, ...incoming]));
+    const real = combined.filter((l) => l !== "__NONE__");
+    if (real.length > 0) return real;
+    return combined.includes("__NONE__") ? ["__NONE__"] : [];
+  };
+
   const trayLines: Record<string, string[]> = {};
+  const trayLinePriority: Record<string, number> = {};
   for (const [key, lines] of Object.entries(settings.trayLines ?? {})) {
     const nextKey = migrateAntigravityProviderId(key);
     const migrated = Array.isArray(lines)
-      ? lines.map((l) => migrateAntigravityLineLabel(key, l))
+      ? Array.from(new Set(lines.map((l) => migrateAntigravityLineLabel(key, l))))
       : lines;
-    if (!trayLines[nextKey]) {
-      trayLines[nextKey] = Array.isArray(migrated) ? Array.from(new Set(migrated)) : migrated;
-    } else if (key === nextKey && Array.isArray(migrated)) {
-      // Explicit `antigravity` preference wins over legacy `antigravity-cli`/`antigravity-ide`
-      trayLines[nextKey] = Array.from(new Set(migrated));
+    const priority = key === nextKey ? 3 : isSourceEnabled(key) ? 2 : 1;
+    const existingPriority = trayLinePriority[nextKey] ?? 0;
+
+    if (!trayLines[nextKey] || priority > existingPriority) {
+      trayLines[nextKey] = migrated;
+      trayLinePriority[nextKey] = priority;
+    } else if (
+      priority === existingPriority &&
+      Array.isArray(trayLines[nextKey]) &&
+      Array.isArray(migrated)
+    ) {
+      trayLines[nextKey] = mergeTrayLineArrays(trayLines[nextKey], migrated);
     }
   }
 
   const providerInstances: Record<string, ProviderInstanceSettings> = {};
+  const instancePriority: Record<string, number> = {};
   for (const [id, inst] of Object.entries(settings.providerInstances ?? {})) {
     const nextId = migrateAntigravityProviderId(id);
     const nextBase = migrateAntigravityProviderId(inst.baseProviderId);
-    if (!providerInstances[nextId] || id === nextId) {
+    const priority = id === nextId ? 3 : isSourceEnabled(id) ? 2 : 1;
+    const existing = providerInstances[nextId];
+    const existingPriority = instancePriority[nextId] ?? 0;
+
+    if (!existing) {
       providerInstances[nextId] = { ...inst, baseProviderId: nextBase };
+      instancePriority[nextId] = priority;
+    } else if (priority > existingPriority) {
+      const label = inst.label?.trim() ? inst.label : existing.label;
+      providerInstances[nextId] = { ...existing, ...inst, baseProviderId: nextBase, label };
+      instancePriority[nextId] = priority;
+    } else if (priority === existingPriority) {
+      const label = existing.label?.trim() ? existing.label : inst.label;
+      providerInstances[nextId] = { ...inst, ...existing, baseProviderId: nextBase, label };
     }
   }
 

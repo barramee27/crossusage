@@ -2872,8 +2872,75 @@ pub fn patch_fireworks_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> 
     )
 }
 
+const AGY_VERSION_TIMEOUT_SECS: u64 = 3;
 const AGY_USAGE_TIMEOUT_SECS: u64 = 15;
 const AGY_USAGE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn is_windows_batch_script(program: &str) -> bool {
+    let lower = program.to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
+fn agy_command_spec(program: &str, args: &[&str], is_windows: bool) -> (String, Vec<String>) {
+    if is_windows && is_windows_batch_script(program) {
+        let mut cmd_args = Vec::with_capacity(args.len() + 3);
+        cmd_args.push("/D".to_string());
+        cmd_args.push("/C".to_string());
+        cmd_args.push(program.to_string());
+        cmd_args.extend(args.iter().map(|arg| (*arg).to_string()));
+        ("cmd.exe".to_string(), cmd_args)
+    } else {
+        (
+            program.to_string(),
+            args.iter().map(|arg| (*arg).to_string()).collect(),
+        )
+    }
+}
+
+fn build_agy_command(program: &str, args: &[&str]) -> Command {
+    let (exe, cmd_args) = agy_command_spec(program, args, cfg!(target_os = "windows"));
+    let mut cmd = Command::new(exe);
+    cmd.args(cmd_args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn run_command_status_with_timeout(
+    command: &mut Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::ExitStatus, &'static str> {
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return Err("spawn_failed"),
+    };
+
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("timed_out");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(
+                    FIRECTL_POLL_INTERVAL_MS,
+                ));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("wait_failed");
+            }
+        }
+    }
+}
 
 fn agy_runner_candidates() -> Vec<String> {
     let mut candidates = vec!["agy".to_string()];
@@ -2893,12 +2960,18 @@ fn agy_runner_candidates() -> Vec<String> {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
             let base = PathBuf::from(local_app_data);
             candidates.push(
-                base.join("Programs/Antigravity/bin/agy.cmd")
+                base.join("Programs")
+                    .join("Antigravity")
+                    .join("bin")
+                    .join("agy.cmd")
                     .to_string_lossy()
                     .to_string(),
             );
             candidates.push(
-                base.join("Programs/Antigravity/bin/agy.exe")
+                base.join("Programs")
+                    .join("Antigravity")
+                    .join("bin")
+                    .join("agy.exe")
                     .to_string_lossy()
                     .to_string(),
             );
@@ -2907,18 +2980,36 @@ fn agy_runner_candidates() -> Vec<String> {
     candidates
 }
 
-fn resolve_agy_runner() -> Option<String> {
-    for candidate in agy_runner_candidates() {
-        let mut cmd = Command::new(&candidate);
-        cmd.arg("--version")
-            .stdin(std::process::Stdio::null())
+fn resolve_agy_runner_from(candidates: &[String], timeout: std::time::Duration) -> Option<String> {
+    for candidate in candidates {
+        let candidate_path = Path::new(candidate);
+        if candidate_path.is_absolute() && !candidate_path.is_file() {
+            continue;
+        }
+        let mut cmd = build_agy_command(candidate, &["--version"]);
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        if cmd.status().map(|s| s.success()).unwrap_or(false) {
-            return Some(candidate);
+        match run_command_status_with_timeout(&mut cmd, timeout) {
+            Ok(status) if status.success() => return Some(candidate.clone()),
+            Err("timed_out") => {
+                log::warn!(
+                    "[plugin:antigravity] agy --version timed out after {}ms for candidate {}",
+                    timeout.as_millis(),
+                    candidate
+                );
+            }
+            _ => {}
         }
     }
     None
+}
+
+fn resolve_agy_runner() -> Option<String> {
+    resolve_agy_runner_from(
+        &agy_runner_candidates(),
+        std::time::Duration::from_secs(AGY_VERSION_TIMEOUT_SECS),
+    )
 }
 
 fn classify_agy_usage_error(stderr: &str) -> &'static str {
@@ -2946,12 +3037,11 @@ fn run_agy_usage(plugin_id: &str) -> serde_json::Value {
         return serde_json::json!({ "status": "not_found" });
     };
 
-    let mut command = Command::new(&program);
+    let mut command = build_agy_command(&program, &["usage", "--json"]);
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .args(["usage", "--json"]);
+        .stderr(std::process::Stdio::piped());
 
     match run_fireworks_billing_export_timeout(
         &mut command,
@@ -4715,6 +4805,66 @@ mod tests {
         assert_eq!(
             classify_agy_usage_error("network timeout"),
             "runner_failed"
+        );
+    }
+
+    #[test]
+    fn agy_command_spec_wraps_windows_batch_shims_with_cmd() {
+        let (exe, args) = agy_command_spec(
+            r"C:\Users\me\AppData\Local\Programs\Antigravity\bin\agy.cmd",
+            &["usage", "--json"],
+            true,
+        );
+        assert_eq!(exe, "cmd.exe");
+        assert_eq!(
+            args,
+            vec![
+                "/D",
+                "/C",
+                r"C:\Users\me\AppData\Local\Programs\Antigravity\bin\agy.cmd",
+                "usage",
+                "--json"
+            ]
+        );
+
+        let (bare_exe, bare_args) = agy_command_spec("agy.CMD", &["--version"], true);
+        assert_eq!(bare_exe, "cmd.exe");
+        assert_eq!(bare_args, vec!["/D", "/C", "agy.CMD", "--version"]);
+
+        let (win_exe, win_args) = agy_command_spec("agy.exe", &["--version"], true);
+        assert_eq!(win_exe, "agy.exe");
+        assert_eq!(win_args, vec!["--version"]);
+
+        let (unix_exe, unix_args) = agy_command_spec("/usr/local/bin/agy", &["--version"], false);
+        assert_eq!(unix_exe, "/usr/local/bin/agy");
+        assert_eq!(unix_args, vec!["--version"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_agy_runner_times_out_hung_candidate_and_continues() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hung = dir.path().join("agy-hung");
+        let ok = dir.path().join("agy-ok");
+
+        std::fs::write(&hung, "#!/bin/sh\nsleep 10\n").expect("write hung script");
+        std::fs::write(&ok, "#!/bin/sh\nexit 0\n").expect("write ok script");
+        std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).expect("chmod hung");
+        std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o755)).expect("chmod ok");
+
+        let candidates = vec![
+            hung.to_string_lossy().to_string(),
+            ok.to_string_lossy().to_string(),
+        ];
+        let start = std::time::Instant::now();
+        let resolved = resolve_agy_runner_from(&candidates, std::time::Duration::from_millis(150));
+
+        assert_eq!(resolved.as_deref(), Some(ok.to_string_lossy().as_ref()));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(3),
+            "hung candidate should time out quickly"
         );
     }
 

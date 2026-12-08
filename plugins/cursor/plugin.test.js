@@ -3072,6 +3072,72 @@ describe("cursor plugin: encrypted state.vscdb tokens and the CLI auth file", ()
       expect(onDemand).toMatchObject({ type: "progress", used: 25, limit: 100 })
     })
 
+    it("uses individualRemaining before falling back to totalSpend when individualUsed is 0", async () => {
+      const ctx = makeCtx()
+      const accessToken = makeJwt({ exp: 9999999999 })
+      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+      ctx.host.http.request.mockImplementation((opts) => {
+        if (opts.url.includes("GetCurrentPeriodUsage")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              billingCycleStart: "1700000000000",
+              billingCycleEnd: "1702592000000",
+              planUsage: { limit: 2000, totalPercentUsed: 10 },
+              spendLimitUsage: {
+                individualLimit: 5000,
+                individualUsed: 0,
+                individualRemaining: 5000,
+                totalSpend: 1200,
+              },
+            }),
+          }
+        }
+        if (opts.url.includes("GetPlanInfo")) {
+          return { status: 200, bodyText: JSON.stringify({ planInfo: { planName: "Pro" } }) }
+        }
+        return { status: 404, bodyText: "{}" }
+      })
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      const onDemand = result.lines.find((l) => l.label === "On-demand")
+      expect(onDemand).toMatchObject({ type: "progress", used: 0, limit: 50 })
+    })
+
+    it("infers personal spend from individualLimit - individualRemaining before totalSpend", async () => {
+      const ctx = makeCtx()
+      const accessToken = makeJwt({ exp: 9999999999 })
+      ctx.host.sqlite.query.mockReturnValue(JSON.stringify([{ value: accessToken }]))
+      ctx.host.http.request.mockImplementation((opts) => {
+        if (opts.url.includes("GetCurrentPeriodUsage")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              billingCycleStart: "1700000000000",
+              billingCycleEnd: "1702592000000",
+              planUsage: { limit: 2000, totalPercentUsed: 10 },
+              spendLimitUsage: {
+                individualLimit: 5000,
+                individualUsed: 0,
+                individualRemaining: 3500,
+                totalSpend: 4200,
+              },
+            }),
+          }
+        }
+        if (opts.url.includes("GetPlanInfo")) {
+          return { status: 200, bodyText: JSON.stringify({ planInfo: { planName: "Pro" } }) }
+        }
+        return { status: 404, bodyText: "{}" }
+      })
+
+      const plugin = await loadPlugin()
+      const result = plugin.probe(ctx)
+      const onDemand = result.lines.find((l) => l.label === "On-demand")
+      expect(onDemand).toMatchObject({ type: "progress", used: 15, limit: 50 })
+    })
+
     it("reads unified accounts via GetComplatCreditBalance and usage-status?scope=user (#1693)", async () => {
       const ctx = makeCtx()
       const accessToken = makeJwt({ exp: 9999999999, sub: "auth0|user_unified" })
