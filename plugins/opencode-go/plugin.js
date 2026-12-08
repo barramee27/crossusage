@@ -201,9 +201,8 @@
     }
     const dbResult = loadGoKeyFromDatabases(ctx);
     if (dbResult.credential) return dbResult.credential;
-    if (dbResult.imported) return null;
 
-    if (ctx.host.fs.exists(AUTH_PATH)) {
+    if (!dbResult.imported && ctx.host.fs.exists(AUTH_PATH)) {
       try {
         const text = ctx.host.fs.readText(AUTH_PATH);
         const parsed = ctx.util.tryParseJson(text);

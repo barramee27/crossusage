@@ -707,8 +707,8 @@
     )
   }
 
-  function lookupLivePlan(ctx, accessToken, oauth) {
-    if (cachedLivePlanTokenKey === accessToken) return cachedLivePlan
+  function lookupLivePlan(ctx, accessToken, oauth, force) {
+    if (!force && cachedLivePlanTokenKey === accessToken) return cachedLivePlan
     cachedLivePlanTokenKey = accessToken
     cachedLivePlan = null
     cachedOrganizationUuid = null
@@ -1352,7 +1352,7 @@
     }
 
     if (cachedLivePlanTokenKey !== accessToken || !cachedOrganizationUuid) {
-      lookupLivePlan(ctx, accessToken, creds.oauth)
+      lookupLivePlan(ctx, accessToken, creds.oauth, true)
     }
     const orgUuid = cachedOrganizationUuid
     if (!orgUuid) {

@@ -2644,5 +2644,63 @@ describe("claude plugin", () => {
       expect(grantsAttempts).toBe(2)
       expect(second.lines.find((l) => l.label === "Rate Limit Resets")?.value).toBe("1 available")
     })
+
+    it("refetches profile during claimResetCredit when earlier profile lookup failed", async () => {
+      const ctx = makeCtx()
+      ctx.host.fs.exists = () => true
+      ctx.host.fs.readText = () =>
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "token-retry-org",
+            subscriptionType: "pro",
+          },
+        })
+      let profileCalls = 0
+      ctx.host.http.request.mockImplementation((opts) => {
+        const url = String(opts.url)
+        if (url.includes("/api/oauth/profile")) {
+          profileCalls += 1
+          if (profileCalls === 1) return { status: 503, bodyText: "unavailable" }
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              account: { uuid: "acc-1" },
+              organization: { uuid: "org-recovered", organization_type: "claude_pro" },
+            }),
+          }
+        }
+        if (url.includes("cedar_ember=1")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              cedar_ember: {
+                eligible: true,
+                grants: [{ id: "g-retry", resets_left: 1, ends_at: "2099-02-01T00:00:00.000Z", type: "session", usable_now: true }],
+              },
+            }),
+          }
+        }
+        if (url.includes("/api/organizations/org-recovered/reset_rate_limits")) {
+          return { status: 200, bodyText: JSON.stringify({ result: "reset", resets_left: 0 }) }
+        }
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            five_hour: { utilization: 90, resets_at: "2099-01-01T00:00:00.000Z" },
+          }),
+        }
+      })
+
+      const plugin = await loadPlugin()
+      plugin.probe(ctx)
+      expect(profileCalls).toBe(1)
+
+      const outcome = plugin.claimResetCredit(ctx, {
+        claimId: "g-retry",
+        redeemRequestId: "req_retry_org",
+      })
+      expect(profileCalls).toBe(2)
+      expect(outcome).toBe("success")
+    })
   })
 })

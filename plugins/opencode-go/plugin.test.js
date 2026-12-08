@@ -382,4 +382,25 @@ describe("opencode-go plugin", () => {
     expect(result.plan).toBe("Go");
     expect(result.lines[0].used).toBe(12.5);
   });
+
+  it("still falls back to OPENCODE_API_KEY when legacy import migration exists with empty DB", async () => {
+    const ctx = makeCtx();
+    ctx.host.fs.writeText("~/.local/share/opencode/opencode.db", "db");
+    setAuth(ctx, "stale-auth-key");
+    ctx.host.sqlite.query.mockImplementation((_dbPath, sql) => {
+      if (String(sql).includes("FROM migration")) return JSON.stringify([{ present: 1 }]);
+      if (String(sql).includes("FROM credential")) return JSON.stringify([]);
+      return JSON.stringify([]);
+    });
+    ctx.host.env.get.mockImplementation((k) => (k === "OPENCODE_API_KEY" ? "env-after-migration" : null));
+    ctx.host.http.request.mockImplementation((opts) => {
+      expect(opts.headers.Authorization).toBe("Bearer env-after-migration");
+      return { status: 200, headers: {}, bodyText: JSON.stringify(API_USAGE) };
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.plan).toBe("Go");
+    expect(result.lines[0].used).toBe(12.5);
+  });
 });
