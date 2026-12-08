@@ -66,6 +66,7 @@ export type AppContentActionProps = {
   onUsageAlertCustomThresholdChange: (value: number | null) => void
   onUsageAlertSoundChange: (value: UsageAlertSound) => void
   onUsagePaceAlertEnabledChange: (value: boolean) => void
+  onUsageUseItOrLoseItAlertEnabledChange: (value: boolean) => void
   onUsageSpikeAlertEnabledChange: (value: boolean) => void
   onUsageSpikeAlertThresholdPctChange: (value: import("@/lib/settings").UsageSpikeAlertThresholdPct) => void
   onUIScaleChange: (value: UIScale) => void
@@ -113,6 +114,7 @@ export function AppContent({
   onUsageAlertCustomThresholdChange,
   onUsageAlertSoundChange,
   onUsagePaceAlertEnabledChange,
+  onUsageUseItOrLoseItAlertEnabledChange,
   onUsageSpikeAlertEnabledChange,
   onUsageSpikeAlertThresholdPctChange,
   onUIScaleChange,
@@ -149,6 +151,7 @@ export function AppContent({
     customUsageAlertThreshold,
     usageAlertSound,
     usagePaceAlertEnabled,
+    usageUseItOrLoseItAlertEnabled,
     usageSpikeAlertEnabled,
     usageSpikeAlertThresholdPct,
     uiScale,
@@ -174,6 +177,7 @@ export function AppContent({
       customUsageAlertThreshold: state.customUsageAlertThreshold,
       usageAlertSound: state.usageAlertSound,
       usagePaceAlertEnabled: state.usagePaceAlertEnabled,
+      usageUseItOrLoseItAlertEnabled: state.usageUseItOrLoseItAlertEnabled,
       usageSpikeAlertEnabled: state.usageSpikeAlertEnabled,
       usageSpikeAlertThresholdPct: state.usageSpikeAlertThresholdPct,
       uiScale: state.uiScale,
@@ -261,6 +265,8 @@ export function AppContent({
         onUsageAlertSoundChange={onUsageAlertSoundChange}
         usagePaceAlertEnabled={usagePaceAlertEnabled}
         onUsagePaceAlertEnabledChange={onUsagePaceAlertEnabledChange}
+        usageUseItOrLoseItAlertEnabled={usageUseItOrLoseItAlertEnabled}
+        onUsageUseItOrLoseItAlertEnabledChange={onUsageUseItOrLoseItAlertEnabledChange}
         usageSpikeAlertEnabled={usageSpikeAlertEnabled}
         onUsageSpikeAlertEnabledChange={onUsageSpikeAlertEnabledChange}
         usageSpikeAlertThresholdPct={usageSpikeAlertThresholdPct}

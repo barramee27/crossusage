@@ -17,6 +17,7 @@ import {
   saveUsageAlertEnabled,
   saveUsageAlertSound,
   saveUsagePaceAlertEnabled,
+  saveUsageUseItOrLoseItAlertEnabled,
   saveUsageSpikeAlertEnabled,
   saveUsageSpikeAlertThresholdPct,
   saveUsageAlertThreshold,
@@ -56,6 +57,7 @@ type UseSettingsDisplayActionsArgs = {
   setCustomUsageAlertThreshold: (value: number | null) => void
   setUsageAlertSound: (value: UsageAlertSound) => void
   setUsagePaceAlertEnabled: (value: boolean) => void
+  setUsageUseItOrLoseItAlertEnabled: (value: boolean) => void
   setUsageSpikeAlertEnabled: (value: boolean) => void
   setUsageSpikeAlertThresholdPct: (value: UsageSpikeAlertThresholdPct) => void
   scheduleTrayIconUpdate: ScheduleTrayIconUpdate
@@ -80,6 +82,7 @@ export function useSettingsDisplayActions({
   setCustomUsageAlertThreshold,
   setUsageAlertSound,
   setUsagePaceAlertEnabled,
+  setUsageUseItOrLoseItAlertEnabled,
   setUsageSpikeAlertEnabled,
   setUsageSpikeAlertThresholdPct,
   scheduleTrayIconUpdate,
@@ -217,6 +220,17 @@ export function useSettingsDisplayActions({
     })
   }, [setUsagePaceAlertEnabled])
 
+  const handleUsageUseItOrLoseItAlertEnabledChange = useCallback((value: boolean) => {
+    track("setting_changed", {
+      setting: "usage_use_it_or_lose_it_alert_enabled",
+      value: value ? "true" : "false",
+    })
+    setUsageUseItOrLoseItAlertEnabled(value)
+    void saveUsageUseItOrLoseItAlertEnabled(value).catch((error) => {
+      console.error("Failed to save use-it-or-lose-it alert enabled:", error)
+    })
+  }, [setUsageUseItOrLoseItAlertEnabled])
+
   const handleUsageSpikeAlertEnabledChange = useCallback((value: boolean) => {
     track("setting_changed", { setting: "usage_spike_alert_enabled", value: value ? "true" : "false" })
     setUsageSpikeAlertEnabled(value)
@@ -252,6 +266,7 @@ export function useSettingsDisplayActions({
     handleUsageAlertCustomThresholdChange,
     handleUsageAlertSoundChange,
     handleUsagePaceAlertEnabledChange,
+    handleUsageUseItOrLoseItAlertEnabledChange,
     handleUsageSpikeAlertEnabledChange,
     handleUsageSpikeAlertThresholdPctChange,
   }

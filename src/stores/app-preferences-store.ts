@@ -24,6 +24,7 @@ import {
   DEFAULT_USAGE_ALERT_ENABLED,
   DEFAULT_USAGE_ALERT_SOUND,
   DEFAULT_USAGE_PACE_ALERT_ENABLED,
+  DEFAULT_USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED,
   DEFAULT_USAGE_SPIKE_ALERT_ENABLED,
   DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT,
   DEFAULT_USAGE_ALERT_THRESHOLD,
@@ -71,6 +72,7 @@ type AppPreferencesStore = {
   customUsageAlertThreshold: number | null
   usageAlertSound: UsageAlertSound
   usagePaceAlertEnabled: boolean
+  usageUseItOrLoseItAlertEnabled: boolean
   usageSpikeAlertEnabled: boolean
   usageSpikeAlertThresholdPct: UsageSpikeAlertThresholdPct
   reduceAnimations: boolean
@@ -102,6 +104,7 @@ type AppPreferencesStore = {
   setCustomUsageAlertThreshold: (value: number | null) => void
   setUsageAlertSound: (value: UsageAlertSound) => void
   setUsagePaceAlertEnabled: (value: boolean) => void
+  setUsageUseItOrLoseItAlertEnabled: (value: boolean) => void
   setUsageSpikeAlertEnabled: (value: boolean) => void
   setUsageSpikeAlertThresholdPct: (value: UsageSpikeAlertThresholdPct) => void
   setReduceAnimations: (value: boolean) => void
@@ -136,6 +139,7 @@ const initialState = {
   customUsageAlertThreshold: DEFAULT_USAGE_ALERT_CUSTOM_THRESHOLD,
   usageAlertSound: DEFAULT_USAGE_ALERT_SOUND,
   usagePaceAlertEnabled: DEFAULT_USAGE_PACE_ALERT_ENABLED,
+  usageUseItOrLoseItAlertEnabled: DEFAULT_USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED,
   usageSpikeAlertEnabled: DEFAULT_USAGE_SPIKE_ALERT_ENABLED,
   usageSpikeAlertThresholdPct: DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT,
   reduceAnimations: DEFAULT_REDUCE_ANIMATIONS,
@@ -170,6 +174,7 @@ export const useAppPreferencesStore = create<AppPreferencesStore>((set) => ({
   setCustomUsageAlertThreshold: (value) => set({ customUsageAlertThreshold: value }),
   setUsageAlertSound: (value) => set({ usageAlertSound: value }),
   setUsagePaceAlertEnabled: (value) => set({ usagePaceAlertEnabled: value }),
+  setUsageUseItOrLoseItAlertEnabled: (value) => set({ usageUseItOrLoseItAlertEnabled: value }),
   setUsageSpikeAlertEnabled: (value) => set({ usageSpikeAlertEnabled: value }),
   setUsageSpikeAlertThresholdPct: (value) => set({ usageSpikeAlertThresholdPct: value }),
   setReduceAnimations: (value) => set({ reduceAnimations: value }),

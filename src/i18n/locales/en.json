@@ -71,7 +71,13 @@
     "short": "short",
     "inDeficit": "in deficit",
     "underOneMinute": "<1m",
+    "durationYears": "{{years}}y",
+    "durationYearsMonths": "{{years}}y {{months}}mo",
+    "durationMonths": "{{months}}mo",
+    "durationMonthsDays": "{{months}}mo {{days}}d",
+    "durationDays": "{{days}}d",
     "durationDaysHours": "{{days}}d {{hours}}h",
+    "durationHours": "{{hours}}h",
     "durationHoursMinutes": "{{hours}}h {{minutes}}m",
     "durationMinutes": "{{minutes}}m"
   },

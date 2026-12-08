@@ -1,11 +1,36 @@
 import { useCallback, useRef } from "react"
 import { convertFileSrc } from "@tauri-apps/api/core"
 import type { PluginOutput } from "@/lib/plugin-types"
-import { calculatePaceStatus, stableResetKeyMs } from "@/lib/pace-status"
+import {
+  calculatePaceStatus,
+  hasResetWindowAdvanced,
+  isUnusedNearReset,
+} from "@/lib/pace-status"
+import { formatCompactDuration } from "@/lib/pace-tooltip"
 import { sendNotificationAsync } from "@/lib/notification"
-import { resolvePrimaryProgressLine } from "@/lib/primary-progress-line"
+import { isProgressLine, resolvePrimaryProgressLine } from "@/lib/primary-progress-line"
 import { useAppPluginStore } from "@/stores/app-plugin-store"
 import { useAppPreferencesStore } from "@/stores/app-preferences-store"
+
+type WindowAlertState = {
+  notified: boolean
+  resetAtMs: number
+}
+
+function getOrAdvanceWindowState(
+  store: Record<string, WindowAlertState>,
+  key: string,
+  resetsAtMs: number,
+  nowMs: number,
+): WindowAlertState {
+  const existing = store[key]
+  if (!existing || hasResetWindowAdvanced(resetsAtMs, existing.resetAtMs, nowMs)) {
+    const fresh: WindowAlertState = { notified: false, resetAtMs: resetsAtMs }
+    store[key] = fresh
+    return fresh
+  }
+  return existing
+}
 
 export function useUsageAlert() {
   const {
@@ -14,21 +39,23 @@ export function useUsageAlert() {
     customUsageAlertThreshold,
     usageAlertSound,
     usagePaceAlertEnabled,
+    usageUseItOrLoseItAlertEnabled,
     preferMenubarWeeklyLimit,
   } = useAppPreferencesStore()
 
   const { pluginsMeta, pluginSettings } = useAppPluginStore()
 
   const lowRemainingNotifiedRef = useRef<Record<string, boolean>>({})
-  const paceNotifiedRef = useRef<Record<string, boolean>>({})
+  const paceWindowRef = useRef<Record<string, WindowAlertState>>({})
+  const useItOrLoseItWindowRef = useRef<Record<string, WindowAlertState>>({})
 
   const sendAlert = useCallback(
-    (providerId: string, _displayName: string, body: string) => {
+    (providerId: string, _displayName: string, body: string, title = "Usage Alert") => {
       const meta = pluginsMeta.find((plugin) => plugin.id === providerId)
       const iconFilePath = meta?.iconFilePath
 
       void sendNotificationAsync({
-        title: "Usage Alert",
+        title,
         body,
         sound: usageAlertSound,
         ...(iconFilePath
@@ -50,6 +77,9 @@ export function useUsageAlert() {
       const meta = pluginsMeta.find((p) => p.id === instanceId)
       if (!meta) return
 
+      const displayName = output.displayName
+      const nowMs = Date.now()
+
       const primary = resolvePrimaryProgressLine({
         meta,
         data: output,
@@ -58,14 +88,14 @@ export function useUsageAlert() {
         preferWeeklyLimit: preferMenubarWeeklyLimit,
       })
 
-      if (!primary) return
-      if (!Number.isFinite(primary.used) || !Number.isFinite(primary.limit)) return
-      if (primary.limit <= 0) return
-
-      const displayName = output.displayName
-      const lineLabel = primary.label
-
-      if (primary.format?.kind === "percent") {
+      if (
+        primary &&
+        Number.isFinite(primary.used) &&
+        Number.isFinite(primary.limit) &&
+        primary.limit > 0 &&
+        primary.format?.kind === "percent"
+      ) {
+        const lineLabel = primary.label
         const usedPercent = (primary.used / primary.limit) * 100
         const remaining = 100 - usedPercent
         const effectiveThreshold =
@@ -87,14 +117,19 @@ export function useUsageAlert() {
         if (usagePaceAlertEnabled) {
           const resetsAtMs = primary.resetsAt ? Date.parse(primary.resetsAt) : NaN
           const periodDurationMs = primary.periodDurationMs
-          const paceKey = `${instanceId}:${stableResetKeyMs(resetsAtMs)}:pace`
 
           if (
             Number.isFinite(resetsAtMs) &&
             periodDurationMs != null &&
             periodDurationMs > 0
           ) {
-            const nowMs = Date.now()
+            const paceKey = `${instanceId}:${lineLabel}:pace`
+            const windowState = getOrAdvanceWindowState(
+              paceWindowRef.current,
+              paceKey,
+              resetsAtMs,
+              nowMs,
+            )
             const pace = calculatePaceStatus(
               primary.used,
               primary.limit,
@@ -103,15 +138,55 @@ export function useUsageAlert() {
               nowMs,
             )
             if (pace?.status !== "behind") {
-              paceNotifiedRef.current[paceKey] = false
-            } else if (!paceNotifiedRef.current[paceKey]) {
-              paceNotifiedRef.current[paceKey] = true
+              windowState.notified = false
+            } else if (!windowState.notified) {
+              windowState.notified = true
               sendAlert(
                 instanceId,
                 displayName,
                 `${displayName} (${lineLabel}) — projected to run out before reset`,
               )
             }
+          }
+        }
+      }
+
+      if (usageUseItOrLoseItAlertEnabled) {
+        for (const line of output.lines) {
+          if (!isProgressLine(line)) continue
+          const resetsAtMs = line.resetsAt ? Date.parse(line.resetsAt) : NaN
+          const periodDurationMs = line.periodDurationMs
+          if (!Number.isFinite(resetsAtMs) || periodDurationMs == null) continue
+          if (
+            !isUnusedNearReset({
+              used: line.used,
+              limit: line.limit,
+              formatKind: line.format.kind,
+              resetsAtMs,
+              periodDurationMs,
+              nowMs,
+            })
+          ) {
+            continue
+          }
+          const key = `${instanceId}:${line.label}:use-it-or-lose-it`
+          const windowState = getOrAdvanceWindowState(
+            useItOrLoseItWindowRef.current,
+            key,
+            resetsAtMs,
+            nowMs,
+          )
+          if (!windowState.notified) {
+            windowState.notified = true
+            const remainingPct = Math.round(((line.limit - line.used) / line.limit) * 100)
+            const resetDuration = formatCompactDuration(resetsAtMs - nowMs, nowMs)
+            const suffix = resetDuration ? `resets in ${resetDuration}` : "resets soon"
+            sendAlert(
+              instanceId,
+              displayName,
+              `${displayName} (${line.label}) — ${remainingPct}% left, ${suffix}`,
+              "Use It or Lose It",
+            )
           }
         }
       }
@@ -125,6 +200,7 @@ export function useUsageAlert() {
       usageAlertEnabled,
       usageAlertThreshold,
       usagePaceAlertEnabled,
+      usageUseItOrLoseItAlertEnabled,
     ],
   )
 

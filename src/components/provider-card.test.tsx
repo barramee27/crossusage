@@ -633,7 +633,7 @@ describe("ProviderCard", () => {
     expect(screen.getByLabelText("Will run out")).toBeInTheDocument()
     expect(screen.getByText("60% used at reset")).toBeInTheDocument()
     expect(screen.getByText("90% used at reset")).toBeInTheDocument()
-    expect(screen.getByText("Limit in 8h 0m")).toBeInTheDocument()
+    expect(screen.getByText("Limit in 8h")).toBeInTheDocument()
 
     // On-track hides the marker (like CodexBar); only ahead + behind show it
     const markers = document.querySelectorAll<HTMLElement>('[data-slot="progress-marker"]')

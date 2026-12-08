@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest"
 
-import { calculateDeficit, calculatePaceStatus } from "@/lib/pace-status"
+import {
+  calculateDeficit,
+  calculateElapsedShare,
+  calculatePaceStatus,
+  hasResetWindowAdvanced,
+  isUnusedNearReset,
+} from "@/lib/pace-status"
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
 
@@ -144,5 +150,93 @@ describe("calculateDeficit", () => {
     const { resetsAtMs, nowMs } = midPeriodNowAndReset()
     // 50% elapsed, 120% used → deficit = 120 - 50 = 70
     expect(calculateDeficit(120, 100, resetsAtMs, ONE_DAY_MS, nowMs)).toBe(70)
+  })
+})
+
+describe("calculateElapsedShare", () => {
+  it("returns elapsed fraction after minimum elapsed threshold", () => {
+    const { resetsAtMs, nowMs } = midPeriodNowAndReset()
+    expect(calculateElapsedShare(resetsAtMs, ONE_DAY_MS, nowMs)).toBeCloseTo(0.5, 6)
+  })
+
+  it("returns null before minimum elapsed or after reset", () => {
+    const resetsAtMs = Date.parse("2026-02-03T00:00:00.000Z")
+    const periodStartMs = resetsAtMs - ONE_DAY_MS
+    expect(calculateElapsedShare(resetsAtMs, ONE_DAY_MS, periodStartMs + 1000)).toBeNull()
+    expect(calculateElapsedShare(resetsAtMs, ONE_DAY_MS, resetsAtMs + 1000)).toBeNull()
+  })
+})
+
+describe("hasResetWindowAdvanced", () => {
+  it("stays false while previous reset is still in the future even if reset moved forward", () => {
+    const nowMs = Date.parse("2026-06-01T12:00:00.000Z")
+    const previousResetMs = nowMs + 60 * 60 * 1000
+    const movedResetMs = previousResetMs + 10 * 60 * 1000
+    expect(hasResetWindowAdvanced(movedResetMs, previousResetMs, nowMs)).toBe(false)
+  })
+
+  it("returns true once previous reset has passed and new reset advanced past tolerance", () => {
+    const previousResetMs = Date.parse("2026-06-01T12:00:00.000Z")
+    const nowMs = previousResetMs + 1000
+    expect(hasResetWindowAdvanced(previousResetMs + 30_000, previousResetMs, nowMs)).toBe(false)
+    expect(hasResetWindowAdvanced(previousResetMs + 5 * 60 * 60 * 1000, previousResetMs, nowMs)).toBe(true)
+  })
+})
+
+describe("isUnusedNearReset", () => {
+  it("matches non-dollar multi-day limits resetting within 24h with >50% left", () => {
+    const nowMs = Date.parse("2026-06-01T12:00:00.000Z")
+    const resetsAtMs = nowMs + 6 * 60 * 60 * 1000
+    const weekMs = 7 * ONE_DAY_MS
+    expect(
+      isUnusedNearReset({
+        used: 30,
+        limit: 100,
+        formatKind: "percent",
+        resetsAtMs,
+        periodDurationMs: weekMs,
+        nowMs,
+      }),
+    ).toBe(true)
+    expect(
+      isUnusedNearReset({
+        used: 50,
+        limit: 100,
+        formatKind: "percent",
+        resetsAtMs,
+        periodDurationMs: weekMs,
+        nowMs,
+      }),
+    ).toBe(false)
+    expect(
+      isUnusedNearReset({
+        used: 10,
+        limit: 100,
+        formatKind: "dollars",
+        resetsAtMs,
+        periodDurationMs: weekMs,
+        nowMs,
+      }),
+    ).toBe(false)
+    expect(
+      isUnusedNearReset({
+        used: 10,
+        limit: 100,
+        formatKind: "percent",
+        resetsAtMs,
+        periodDurationMs: ONE_DAY_MS,
+        nowMs,
+      }),
+    ).toBe(false)
+    expect(
+      isUnusedNearReset({
+        used: 10,
+        limit: 100,
+        formatKind: "percent",
+        resetsAtMs: nowMs + 25 * 60 * 60 * 1000,
+        periodDurationMs: weekMs,
+        nowMs,
+      }),
+    ).toBe(false)
   })
 })

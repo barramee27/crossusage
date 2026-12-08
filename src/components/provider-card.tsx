@@ -605,7 +605,7 @@ function MetricLineRenderer({
   )
 
   if (line.type === "text") {
-    const spendLabels = new Set(["today", "yesterday", "last 30 days"])
+    const spendLabels = new Set(["today", "yesterday", "last 30 days", "prior 30 days"])
     const showBreakdown =
       line.modelBreakdown &&
       line.modelBreakdown.length > 0 &&

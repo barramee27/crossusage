@@ -28,7 +28,7 @@ const EXPIRY_DOT: Record<string, string> = {
   critical: "bg-red-500",
 }
 
-const SPEND_LABELS = new Set(["today", "yesterday", "last 30 days"])
+const SPEND_LABELS = new Set(["today", "yesterday", "last 30 days", "prior 30 days"])
 
 type WidgetRowProps = {
   data: WidgetData
@@ -225,6 +225,14 @@ export function WidgetRow({ data, compact, className, onRefreshPlugin }: WidgetR
             ...(fillColor ? { backgroundColor: fillColor } : {}),
           }}
         />
+        {data.paceMark != null && !data.isLimitReached ? (
+          <div
+            data-slot="progress-marker"
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-foreground/45"
+            style={{ left: `${Math.round(data.paceMark * 100)}%` }}
+          />
+        ) : null}
       </div>
       {data.textSecondary ? (
         <p className={cn("text-muted-foreground mt-0.5", compact ? "text-[10px]" : "text-xs")}>

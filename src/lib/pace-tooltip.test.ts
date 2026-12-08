@@ -44,7 +44,7 @@ describe("pace-tooltip", () => {
       nowMs,
       displayMode: "used",
     })
-    expect(detail).toBe("Limit in 8h 0m")
+    expect(detail).toBe("Limit in 8h")
   })
 
   it("shows projected % used at reset for on-track (displayMode=used)", () => {
@@ -173,7 +173,7 @@ describe("formatRunsOutText", () => {
       resetsAtMs,
       nowMs,
     })
-    expect(result).toBe("Runs out in 8h 0m")
+    expect(result).toBe("Runs out in 8h")
   })
 
   it("keeps runs-out and limit-in duration text aligned", () => {
@@ -195,8 +195,8 @@ describe("formatRunsOutText", () => {
       nowMs,
       displayMode: "used",
     })
-    expect(runsOut).toBe("Runs out in 8h 0m")
-    expect(detail).toBe("Limit in 8h 0m")
+    expect(runsOut).toBe("Runs out in 8h")
+    expect(detail).toBe("Limit in 8h")
   })
 
   it("returns null when ahead of pace", () => {
@@ -296,5 +296,27 @@ describe("formatDeficitText", () => {
 
   it("shows the first displayable count deficit", () => {
     expect(formatDeficitText(0.005, { kind: "count", suffix: "requests" }, "used")).toBe("0.01 requests in deficit")
+  })
+})
+
+describe("formatCompactDuration", () => {
+  it("drops zero tails and rolls days into months and years", () => {
+    const H = 60 * 60 * 1000
+    const D = 24 * H
+    expect(formatCompactDuration(30 * 1000)).toBe("<1m")
+    expect(formatCompactDuration(8 * H)).toBe("8h")
+    expect(formatCompactDuration(8 * H + 15 * 60 * 1000)).toBe("8h 15m")
+    expect(formatCompactDuration(3 * D)).toBe("3d")
+    expect(formatCompactDuration(3 * D + 4 * H)).toBe("3d 4h")
+    expect(formatCompactDuration(107 * D)).toBe("3mo 17d")
+    expect(formatCompactDuration(90 * D)).toBe("3mo")
+    expect(formatCompactDuration(425 * D)).toBe("1y 2mo")
+    expect(formatCompactDuration(730 * D)).toBe("2y")
+  })
+
+  it("uses exact calendar months when nowMs is provided", () => {
+    const start = Date.parse("2026-01-15T12:00:00.000Z")
+    const end = Date.parse("2026-04-02T12:00:00.000Z")
+    expect(formatCompactDuration(end - start, start)).toBe("2mo 18d")
   })
 })

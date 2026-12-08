@@ -1,8 +1,43 @@
 (function () {
   const KEYCHAIN_SERVICE = "OpenUsage-copilot";
-  const GH_KEYCHAIN_SERVICE = "gh:github.com";
-  const USAGE_URL = "https://api.github.com/copilot_internal/user";
+  const DEFAULT_GITHUB_HOST = "github.com";
+  const INVALID_DOMAIN_MESSAGE =
+    "OpenUsage works with GitHub Enterprise on GHE.com. Enter an address like octocorp.ghe.com.";
   const PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+
+  function normalizeGitHubHost(raw) {
+    if (raw === null || raw === undefined) return DEFAULT_GITHUB_HOST;
+    let host = String(raw).trim().toLowerCase();
+    const schemeIdx = host.indexOf("://");
+    if (schemeIdx !== -1) host = host.slice(schemeIdx + 3);
+    const cutIdx = host.search(/[/?#]/);
+    if (cutIdx !== -1) host = host.slice(0, cutIdx);
+    if (!host || host === "github.com" || host === "www.github.com") {
+      return DEFAULT_GITHUB_HOST;
+    }
+    if (host.indexOf(".") === -1) host = host + ".ghe.com";
+    if (host.slice(-".ghe.com".length) !== ".ghe.com") return null;
+    const name = host.slice(0, -".ghe.com".length);
+    if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) return null;
+    return host;
+  }
+
+  function resolveConfiguredHost(ctx) {
+    const raw =
+      ctx.host && ctx.host.env && typeof ctx.host.env.get === "function"
+        ? ctx.host.env.get("GH_HOST")
+        : null;
+    if (!raw || !String(raw).trim()) return DEFAULT_GITHUB_HOST;
+    const normalized = normalizeGitHubHost(raw);
+    if (!normalized) {
+      throw INVALID_DOMAIN_MESSAGE;
+    }
+    return normalized;
+  }
+
+  function apiUrl(host, path) {
+    return "https://api." + host + path;
+  }
 
   function readJson(ctx, path) {
     try {
@@ -23,16 +58,20 @@
     }
   }
 
-  function saveToken(ctx, token) {
+  function saveToken(ctx, token, host) {
+    const payload =
+      host && host !== DEFAULT_GITHUB_HOST
+        ? { token: token, domain: host }
+        : { token: token };
     try {
       ctx.host.keychain.writeGenericPassword(
         KEYCHAIN_SERVICE,
-        JSON.stringify({ token: token }),
+        JSON.stringify(payload),
       );
     } catch (e) {
       ctx.host.log.warn("keychain write failed: " + String(e));
     }
-    writeJson(ctx, ctx.app.pluginDataDir + "/auth.json", { token: token });
+    writeJson(ctx, ctx.app.pluginDataDir + "/auth.json", payload);
   }
 
   function clearCachedToken(ctx) {
@@ -44,14 +83,22 @@
     writeJson(ctx, ctx.app.pluginDataDir + "/auth.json", null);
   }
 
-  function loadTokenFromKeychain(ctx) {
+  function loadTokenFromKeychain(ctx, host) {
+    const expectedHost = host || DEFAULT_GITHUB_HOST;
     try {
       const raw = ctx.host.keychain.readGenericPassword(KEYCHAIN_SERVICE);
       if (raw) {
         const parsed = ctx.util.tryParseJson(raw);
         if (parsed && parsed.token) {
-          ctx.host.log.info("token loaded from OpenUsage keychain");
-          return { token: parsed.token, source: "keychain" };
+          const cachedHost = normalizeGitHubHost(parsed.domain || DEFAULT_GITHUB_HOST);
+          if (cachedHost === expectedHost) {
+            ctx.host.log.info("token loaded from OpenUsage keychain");
+            return {
+              token: parsed.token,
+              domain: parsed.domain || null,
+              source: "keychain",
+            };
+          }
         }
       }
     } catch (e) {
@@ -60,9 +107,10 @@
     return null;
   }
 
-  function loadTokenFromGhCli(ctx) {
+  function loadTokenFromGhCli(ctx, host) {
+    const targetHost = host || DEFAULT_GITHUB_HOST;
     try {
-      const raw = ctx.host.keychain.readGenericPassword(GH_KEYCHAIN_SERVICE);
+      const raw = ctx.host.keychain.readGenericPassword("gh:" + targetHost);
       if (raw) {
         let token = raw;
         if (
@@ -73,7 +121,11 @@
         }
         if (token) {
           ctx.host.log.info("token loaded from gh CLI keychain");
-          return { token: token, source: "gh-cli" };
+          return {
+            token: token,
+            domain: targetHost !== DEFAULT_GITHUB_HOST ? targetHost : null,
+            source: "gh-cli",
+          };
         }
       }
     } catch (e) {
@@ -82,35 +134,107 @@
     return null;
   }
 
-  function loadTokenFromStateFile(ctx) {
+  function loadTokenFromStateFile(ctx, host) {
+    const expectedHost = host || DEFAULT_GITHUB_HOST;
     const data = readJson(ctx, ctx.app.pluginDataDir + "/auth.json");
     if (data && data.token) {
-      ctx.host.log.info("token loaded from state file");
-      return { token: data.token, source: "state" };
+      const cachedHost = normalizeGitHubHost(data.domain || DEFAULT_GITHUB_HOST);
+      if (cachedHost === expectedHost) {
+        ctx.host.log.info("token loaded from state file");
+        return {
+          token: data.token,
+          domain: data.domain || null,
+          source: "state",
+        };
+      }
     }
     return null;
   }
 
-  function loadToken(ctx) {
-    const credential = ctx.util.readProviderCredential && ctx.util.readProviderCredential()
-    if (credential && (credential.accessToken || credential.sessionKey)) {
-      ctx.host.log.info("token loaded from provider account")
-      return {
-        token: credential.accessToken || credential.sessionKey,
-        source: "provider-account",
-      }
-    }
-    return (
-      loadTokenFromKeychain(ctx) ||
-      loadTokenFromGhCli(ctx) ||
-      loadTokenFromStateFile(ctx)
+  function isExtraAccountInstance(ctx) {
+    const account = ctx.account;
+    return !!(
+      account &&
+      account.instanceId &&
+      account.baseProviderId &&
+      account.instanceId !== account.baseProviderId
     );
   }
 
-  function fetchUsage(ctx, token) {
+  function loadTokenFromProviderAccount(ctx) {
+    const credential =
+      ctx.util.readProviderCredential && ctx.util.readProviderCredential();
+    if (credential && (credential.accessToken || credential.sessionKey)) {
+      return {
+        token: credential.accessToken || credential.sessionKey,
+        domain: credential.domain || null,
+        source: "provider-account",
+      };
+    }
+    return null;
+  }
+
+  function buildTokenLoaders(ctx, host) {
+    const expectedHost = host || DEFAULT_GITHUB_HOST;
+    const providerCred = loadTokenFromProviderAccount(ctx);
+    const extraAccount = isExtraAccountInstance(ctx);
+
+    function providerLoader(cred) {
+      return function () {
+        ctx.host.log.info("token loaded from provider account");
+        return cred;
+      };
+    }
+
+    if (extraAccount) {
+      return providerCred ? [providerLoader(providerCred)] : [];
+    }
+
+    let targetHost = expectedHost;
+    let usableProviderCred = providerCred;
+    let providerMatchesHost = false;
+    if (providerCred && providerCred.domain) {
+      const normalized = normalizeGitHubHost(providerCred.domain);
+      if (!normalized) {
+        throw INVALID_DOMAIN_MESSAGE;
+      }
+      if (expectedHost === DEFAULT_GITHUB_HOST) {
+        targetHost = normalized;
+        providerMatchesHost = true;
+      } else if (normalized === expectedHost) {
+        providerMatchesHost = true;
+      } else {
+        usableProviderCred = null;
+      }
+    }
+
+    const preferProvider =
+      usableProviderCred &&
+      (expectedHost === DEFAULT_GITHUB_HOST || providerMatchesHost);
+
+    const loaders = [];
+    if (preferProvider) {
+      loaders.push(providerLoader(usableProviderCred));
+    }
+    loaders.push(function () {
+      return loadTokenFromKeychain(ctx, targetHost);
+    });
+    loaders.push(function () {
+      return loadTokenFromGhCli(ctx, targetHost);
+    });
+    loaders.push(function () {
+      return loadTokenFromStateFile(ctx, targetHost);
+    });
+    if (usableProviderCred && !preferProvider) {
+      loaders.push(providerLoader(usableProviderCred));
+    }
+    return loaders;
+  }
+
+  function fetchUsage(ctx, token, host) {
     return ctx.util.request({
       method: "GET",
-      url: USAGE_URL,
+      url: apiUrl(host, "/copilot_internal/user"),
       headers: {
         Authorization: "token " + token,
         Accept: "application/json",
@@ -204,10 +328,10 @@
     });
   }
 
-  function fetchUserOrgs(ctx, token) {
+  function fetchUserOrgs(ctx, token, host) {
     return ctx.util.request({
       method: "GET",
-      url: "https://api.github.com/user/orgs?per_page=100",
+      url: apiUrl(host, "/user/orgs?per_page=100"),
       headers: {
         Authorization: "token " + token,
         Accept: "application/vnd.github+json",
@@ -218,11 +342,11 @@
     })
   }
 
-  function fetchOrgBillingSummary(ctx, token, org) {
+  function fetchOrgBillingSummary(ctx, token, org, host) {
     const encoded = encodeURIComponent(org)
     return ctx.util.request({
       method: "GET",
-      url: "https://api.github.com/orgs/" + encoded + "/settings/billing/usage/summary",
+      url: apiUrl(host, "/orgs/" + encoded + "/settings/billing/usage/summary"),
       headers: {
         Authorization: "token " + token,
         Accept: "application/vnd.github+json",
@@ -275,10 +399,10 @@
     ]
   }
 
-  function probeOrgBilling(ctx, token) {
+  function probeOrgBilling(ctx, token, host) {
     let orgResp
     try {
-      orgResp = fetchUserOrgs(ctx, token)
+      orgResp = fetchUserOrgs(ctx, token, host)
     } catch (e) {
       ctx.host.log.warn("copilot org list failed: " + String(e))
       return []
@@ -288,7 +412,7 @@
       const org = orgs[i]
       let summaryResp
       try {
-        summaryResp = fetchOrgBillingSummary(ctx, token, org)
+        summaryResp = fetchOrgBillingSummary(ctx, token, org, host)
       } catch (e) {
         ctx.host.log.warn("copilot org billing failed for " + org + ": " + String(e))
         continue
@@ -314,7 +438,7 @@
     ];
   }
 
-  function mapUsage(ctx, data, token) {
+  function mapUsage(ctx, data, token, host) {
     const lines = [];
     const resetDate = data.quota_reset_date || data.limited_user_reset_date;
     const snapshots = data.quota_snapshots;
@@ -346,7 +470,7 @@
       if (readBool(data.token_based_billing) === true) {
         const premium = snapshots && typeof snapshots === "object" ? snapshots.premium_interactions : null;
         const personal = personalCreditsLines(ctx, premium);
-        const orgLines = token ? probeOrgBilling(ctx, token) : [];
+        const orgLines = token ? probeOrgBilling(ctx, token, host) : [];
         return { lines: personal.concat(orgLines) };
       }
       throw "Copilot usage data is unavailable for this account.";
@@ -356,57 +480,107 @@
   }
 
   function probe(ctx) {
-    const cred = loadToken(ctx);
-    if (!cred) {
+    const configuredHost = resolveConfiguredHost(ctx);
+    const loaders = buildTokenLoaders(ctx, configuredHost);
+
+    let host = configuredHost;
+    let token = null;
+    let source = null;
+    let resp = null;
+    let lastNonAuthFailure = null;
+    let triedAny = false;
+    const triedTokens = {};
+    const invalidTokens = {};
+
+    for (let i = 0; i < loaders.length; i++) {
+      const cred = loaders[i]();
+      if (!cred || !cred.token) continue;
+
+      let credHost = configuredHost;
+      if (cred.domain) {
+        const normalizedCredDomain = normalizeGitHubHost(cred.domain);
+        if (!normalizedCredDomain) {
+          throw INVALID_DOMAIN_MESSAGE;
+        }
+        credHost = normalizedCredDomain;
+      }
+
+      const attemptKey = credHost + "\0" + cred.token;
+      if (triedTokens[attemptKey]) {
+        if (cred.source === "keychain" && invalidTokens[attemptKey]) {
+          clearCachedToken(ctx);
+        }
+        continue;
+      }
+      triedTokens[attemptKey] = true;
+      const isFallback = triedAny;
+      triedAny = true;
+
+      let attemptResp;
+      try {
+        attemptResp = fetchUsage(ctx, cred.token, credHost);
+      } catch (e) {
+        ctx.host.log.error(
+          (isFallback ? "fallback usage request exception: " : "usage request exception: ") +
+            String(e),
+        );
+        lastNonAuthFailure = { kind: "network" };
+        continue;
+      }
+
+      if (attemptResp.status >= 200 && attemptResp.status < 300) {
+        host = credHost;
+        token = cred.token;
+        source = cred.source;
+        resp = attemptResp;
+        break;
+      }
+
+      if (attemptResp.status === 401 || attemptResp.status === 403) {
+        invalidTokens[attemptKey] = true;
+        if (cred.source === "keychain") {
+          ctx.host.log.info("cached token invalid, trying fallback sources");
+          clearCachedToken(ctx);
+        } else {
+          ctx.host.log.info(
+            "token from " + cred.source + " invalid, trying fallback sources",
+          );
+        }
+      } else {
+        lastNonAuthFailure = { kind: "http", status: attemptResp.status };
+        ctx.host.log.warn(
+          "token from " +
+            cred.source +
+            " failed (HTTP " +
+            String(attemptResp.status) +
+            "), trying fallback sources",
+        );
+      }
+    }
+
+    if (!triedAny) {
       throw "Not logged in. Run `gh auth login` first.";
     }
 
-    let token = cred.token;
-    let source = cred.source;
-
-    let resp;
-    try {
-      resp = fetchUsage(ctx, token);
-    } catch (e) {
-      ctx.host.log.error("usage request exception: " + String(e));
-      throw "Usage request failed. Check your connection.";
-    }
-
-    if (resp.status === 401 || resp.status === 403) {
-      if (source === "keychain") {
-        ctx.host.log.info("cached token invalid, trying fallback sources");
-        clearCachedToken(ctx);
-        const fallback = loadTokenFromGhCli(ctx);
-        if (fallback) {
-          try {
-            resp = fetchUsage(ctx, fallback.token);
-          } catch (e) {
-            ctx.host.log.error("fallback usage request exception: " + String(e));
-            throw "Usage request failed. Check your connection.";
-          }
-          if (resp.status >= 200 && resp.status < 300) {
-            saveToken(ctx, fallback.token);
-            token = fallback.token;
-            source = fallback.source;
-          }
+    if (!resp) {
+      if (lastNonAuthFailure) {
+        if (lastNonAuthFailure.kind === "network") {
+          throw "Usage request failed. Check your connection.";
         }
+        ctx.host.log.error(
+          "usage returned error: status=" + lastNonAuthFailure.status,
+        );
+        throw (
+          "Usage request failed (HTTP " +
+          String(lastNonAuthFailure.status) +
+          "). Try again later."
+        );
       }
-      if (resp.status === 401 || resp.status === 403) {
-        throw "Token invalid. Run `gh auth login` to re-authenticate.";
-      }
+      throw "Token invalid. Run `gh auth login` to re-authenticate.";
     }
 
-    if (resp.status < 200 || resp.status >= 300) {
-      ctx.host.log.error("usage returned error: status=" + resp.status);
-      throw (
-        "Usage request failed (HTTP " +
-        String(resp.status) +
-        "). Try again later."
-      );
-    }
-
-    if (source === "gh-cli") {
-      saveToken(ctx, token);
+    if (source === "gh-cli" && !lastNonAuthFailure) {
+      saveToken(ctx, token, host);
     }
 
     const data = ctx.util.tryParseJson(resp.bodyText);
@@ -421,7 +595,7 @@
       plan = ctx.fmt.planLabel(data.copilot_plan);
     }
 
-    const mapped = mapUsage(ctx, data, token);
+    const mapped = mapUsage(ctx, data, token, host);
     return { plan: plan, lines: mapped.lines };
   }
 

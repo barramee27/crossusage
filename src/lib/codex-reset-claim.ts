@@ -213,6 +213,11 @@ export function formatExpiryCountdown(remainingMs: number): string {
   const totalMinutes = Math.floor(abs / (60 * 1000))
   const hours = Math.floor(totalMinutes / 60)
   const days = Math.floor(hours / 24)
+  if (days >= 365) {
+    const years = Math.floor(days / 365)
+    const months = Math.floor((days % 365) / 30)
+    return months > 0 ? `${years}y ${months}mo` : `${years}y`
+  }
   if (days >= 30) {
     const months = Math.floor(days / 30)
     const remDays = days % 30

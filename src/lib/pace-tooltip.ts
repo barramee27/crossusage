@@ -15,19 +15,88 @@ export function getPaceStatusText(status: PaceStatus): string {
   return t("pace.willRunOut")
 }
 
-export function formatCompactDuration(deltaMs: number): string | null {
+function calendarYearsMonthsRemainderMs(nowMs: number, targetMs: number): {
+  years: number
+  months: number
+  remMs: number
+} {
+  const start = new Date(nowMs)
+  const end = new Date(targetMs)
+  let totalMonths =
+    (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth())
+
+  const addMonths = (monthsToAdd: number): number => {
+    const candidate = new Date(start.getTime())
+    const expectedMonth = (start.getMonth() + monthsToAdd) % 12
+    candidate.setMonth(start.getMonth() + monthsToAdd)
+    // Clamp month overflow (e.g. Jan 31 + 1 month → Feb 28/29)
+    if (((candidate.getMonth() % 12) + 12) % 12 !== ((expectedMonth % 12) + 12) % 12) {
+      candidate.setDate(0)
+    }
+    return candidate.getTime()
+  }
+
+  let anchorMs = addMonths(totalMonths)
+  while (totalMonths > 0 && anchorMs > targetMs) {
+    totalMonths -= 1
+    anchorMs = addMonths(totalMonths)
+  }
+
+  const years = Math.floor(totalMonths / 12)
+  const months = totalMonths % 12
+  return { years, months, remMs: Math.max(0, targetMs - anchorMs) }
+}
+
+export function formatCompactDuration(deltaMs: number, nowMs?: number): string | null {
   if (!Number.isFinite(deltaMs) || deltaMs <= 0) return null
   const totalSeconds = Math.floor(deltaMs / 1000)
   const totalMinutes = Math.floor(totalSeconds / 60)
+  if (totalMinutes <= 0) return t("pace.underOneMinute")
+
   const totalHours = Math.floor(totalMinutes / 60)
-  const days = Math.floor(totalHours / 24)
+  const totalDays = Math.floor(totalHours / 24)
+
+  if (totalDays >= 28) {
+    let years = 0
+    let months = 0
+    let remDays = 0
+    if (nowMs !== undefined && Number.isFinite(nowMs)) {
+      const cal = calendarYearsMonthsRemainderMs(nowMs, nowMs + deltaMs)
+      years = cal.years
+      months = cal.months
+      remDays = Math.floor(cal.remMs / (24 * 60 * 60 * 1000))
+    } else if (totalDays >= 30) {
+      years = Math.floor(totalDays / 365)
+      const afterYears = totalDays % 365
+      months = Math.floor(afterYears / 30)
+      remDays = afterYears % 30
+    }
+    if (years > 0) {
+      return months > 0
+        ? t("pace.durationYearsMonths", { years, months, defaultValue: "{{years}}y {{months}}mo" })
+        : t("pace.durationYears", { years, defaultValue: "{{years}}y" })
+    }
+    if (months > 0) {
+      return remDays > 0
+        ? t("pace.durationMonthsDays", { months, days: remDays, defaultValue: "{{months}}mo {{days}}d" })
+        : t("pace.durationMonths", { months, defaultValue: "{{months}}mo" })
+    }
+  }
+
   const hours = totalHours % 24
   const minutes = totalMinutes % 60
 
-  if (days > 0) return t("pace.durationDaysHours", { days, hours })
-  if (totalHours > 0) return t("pace.durationHoursMinutes", { hours: totalHours, minutes })
-  if (totalMinutes > 0) return t("pace.durationMinutes", { minutes: totalMinutes })
-  return t("pace.underOneMinute")
+  if (totalDays > 0) {
+    return hours > 0
+      ? t("pace.durationDaysHours", { days: totalDays, hours })
+      : t("pace.durationDays", { days: totalDays, defaultValue: "{{days}}d" })
+  }
+  if (totalHours > 0) {
+    return minutes > 0
+      ? t("pace.durationHoursMinutes", { hours: totalHours, minutes })
+      : t("pace.durationHours", { hours: totalHours, defaultValue: "{{hours}}h" })
+  }
+  return t("pace.durationMinutes", { minutes: totalMinutes })
 }
 
 function getRunsOutDurationText({

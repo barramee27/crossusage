@@ -63,7 +63,7 @@ fn log_probe_deadline_skip(plugin_id: &str, operation: &str) {
     );
 }
 
-const WHITELISTED_ENV_VARS: [&str; 28] = [
+const WHITELISTED_ENV_VARS: [&str; 29] = [
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -92,6 +92,7 @@ const WHITELISTED_ENV_VARS: [&str; 28] = [
     "NEURALWATT_API_KEY",
     "FIREWORKS_API_KEY",
     "OPENCODE_API_KEY",
+    "GH_HOST",
 ];
 
 const FIRECTL_TIMEOUT_SECS: u64 = 15;
@@ -4151,6 +4152,7 @@ mod tests {
             "OLLAMA_COOKIE",
             "GEMINI_COOKIE",
             "OPENCODE_API_KEY",
+            "GH_HOST",
         ] {
             assert!(
                 WHITELISTED_ENV_VARS.contains(&name),
