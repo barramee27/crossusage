@@ -178,4 +178,77 @@ describe("openrouter plugin", () => {
       resetsAt: "2026-10-29T00:00:00.000Z",
     });
   });
+
+  it("loads /api/v1/activity history for Management keys with model breakdown and hourly cache (#1523)", async () => {
+    const ctx = makePluginTestContext();
+    ctx.nowIso = "2026-10-28T12:00:00.000Z";
+    mockEnvKey(ctx, "sk-or-mgmt-activity");
+    let activityCalls = 0;
+    ctx.host.http.request.mockImplementation((req) => {
+      if (req.url.includes("/api/v1/credits")) return { status: 403, bodyText: "" };
+      if (req.url.includes("/api/v1/keys")) {
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            data: [{ usage_daily: 1, usage_weekly: 5, usage_monthly: 20 }],
+          }),
+        };
+      }
+      if (req.url.includes("/api/v1/activity")) {
+        activityCalls += 1;
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            data: [
+              {
+                date: "2026-10-27 00:00:00",
+                model: "anthropic/claude-sonnet-4",
+                usage: 3.5,
+                byok_usage_inference: 0.5,
+                prompt_tokens: 100000,
+                completion_tokens: 20000,
+                requests: 42,
+              },
+              {
+                date: "2026-10-20",
+                model: "openai/gpt-5",
+                usage: 1.5,
+                prompt_tokens: 50000,
+                completion_tokens: 10000,
+                requests: 18,
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        status: 200,
+        bodyText: JSON.stringify({
+          data: { is_management_key: true, is_free_tier: false },
+        }),
+      };
+    });
+
+    const plugin = await loadPlugin();
+    const first = plugin.probe(ctx);
+    expect(activityCalls).toBe(1);
+    const yesterday = first.lines.find((l) => l.label === "Yesterday");
+    expect(yesterday).toMatchObject({
+      type: "text",
+      value: "$3.5 · $0.5 BYOK · 120K tokens",
+    });
+    expect(yesterday.modelBreakdown[0]).toMatchObject({
+      model: "anthropic/claude-sonnet-4",
+      tokens: 120000,
+    });
+    const prior30 = first.lines.find((l) => l.label === "Prior 30 Days");
+    expect(prior30.value).toBe("$5 · $0.5 BYOK · 180K tokens");
+    expect(prior30.modelBreakdown).toHaveLength(2);
+    expect(first.lines.find((l) => l.label === "Requests")?.value).toBe("60 (30d)");
+
+    // Second probe 10m later reuses hourly activity cache
+    ctx.nowIso = "2026-10-28T12:10:00.000Z";
+    plugin.probe(ctx);
+    expect(activityCalls).toBe(1);
+  });
 });

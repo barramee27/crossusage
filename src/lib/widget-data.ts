@@ -31,7 +31,8 @@ export type WidgetData = {
   statusDot?: import("@/lib/plugin-types").ExpiryStatusDot
   expiryTooltip?: string
   resetCreditExpiries?: string[]
-  /** Plugin instance id for claim actions (e.g. codex). */
+  resetCreditItems?: import("@/lib/plugin-types").ResetCreditItem[]
+  /** Plugin instance id for claim actions (e.g. codex, claude, zai). */
   pluginId?: string
   color?: string
 }
@@ -192,6 +193,7 @@ export function resolveWidgetData(args: {
             statusDot: line.statusDot,
             expiryTooltip: line.expiryTooltip,
             resetCreditExpiries: line.resetCreditExpiries,
+            resetCreditItems: line.resetCreditItems,
           }
         : {}),
     }

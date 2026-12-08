@@ -1333,7 +1333,7 @@ describe("claude plugin", () => {
     const plugin = await loadPlugin()
     const result = plugin.probe(ctx)
     expect(usageCalls).toBe(2)
-    expect(firstUsageHeaders["User-Agent"]).toBe("claude-cli/2.1.280 (external, cli)")
+    expect(firstUsageHeaders["User-Agent"]).toBe("claude-cli/2.1.294 (external, cli)")
     expect(
       ctx.host.http.request.mock.calls.some((call) =>
         String(call[0]?.url).includes("cedar_ember=1&skip_spend=1")
@@ -2486,6 +2486,163 @@ describe("claude plugin", () => {
       const result = plugin.probe(ctx)
       const extra = result.lines.find((l) => l.label === "Extra usage spent")
       expect(extra).toMatchObject({ type: "text", value: "$12.34 spent" })
+    })
+
+    it("emits named resetCreditItems and claims a Claude reset grant (#1642)", async () => {
+      const ctx = makeCtx()
+      ctx.host.fs.exists = () => true
+      ctx.host.fs.readText = () =>
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "token-claim",
+            refreshToken: "refresh-claim",
+            subscriptionType: "max",
+          },
+        })
+      let claimCall = null
+      ctx.host.http.request.mockImplementation((opts) => {
+        const url = String(opts.url)
+        if (url.includes("cedar_ember=1")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              cedar_ember: {
+                eligible: true,
+                next_grant_id: "grant-weekly",
+                grants: [
+                  {
+                    id: "grant-weekly",
+                    resets_left: 1,
+                    ends_at: "2099-02-01T00:00:00.000Z",
+                    type: "weekly",
+                    clears: ["seven_day"],
+                    usable_now: true,
+                    paused: false,
+                  },
+                  {
+                    id: "grant-fable",
+                    resets_left: 2,
+                    ends_at: "2099-03-01T00:00:00.000Z",
+                    clears: ["five_hour", "seven_day_overage_included"],
+                    gives_back_weekly: true,
+                    usable_now: false,
+                    paused: false,
+                  },
+                ],
+              },
+            }),
+          }
+        }
+        if (url.includes("/api/oauth/profile")) {
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              account: { uuid: "acc-1" },
+              organization: { uuid: "org-uuid-123", organization_type: "claude_max" },
+            }),
+          }
+        }
+        if (url.includes("/api/organizations/org-uuid-123/reset_rate_limits")) {
+          claimCall = { url, body: JSON.parse(opts.bodyText), headers: opts.headers }
+          return {
+            status: 200,
+            bodyText: JSON.stringify({ result: "reset", resets_left: 0 }),
+          }
+        }
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            five_hour: { utilization: 80, resets_at: "2099-01-01T00:00:00.000Z" },
+          }),
+        }
+      })
+
+      const plugin = await loadPlugin()
+      const probed = plugin.probe(ctx)
+      const resetsLine = probed.lines.find((l) => l.label === "Rate Limit Resets")
+      expect(resetsLine.value).toBe("3 available")
+      expect(resetsLine.resetCreditItems).toHaveLength(3)
+      expect(resetsLine.resetCreditItems[0]).toMatchObject({
+        kind: "weekly",
+        claimId: "grant-weekly",
+        usable: true,
+        confirmDetail: "Refills your weekly limit now. This can't be undone.",
+      })
+      expect(resetsLine.resetCreditItems[1]).toMatchObject({
+        kind: "fable",
+        claimId: "grant-fable",
+        usable: false,
+        confirmDetail:
+          "Refills your session and Fable limits now and gives back what Fable used of your weekly limit. This can't be undone.",
+      })
+
+      const outcome = plugin.claimResetCredit(ctx, {
+        claimId: "grant-weekly",
+        redeemRequestId: "req_abc_123",
+      })
+      expect(outcome).toBe("success")
+      expect(claimCall.body).toEqual({
+        program: "cedar_ember",
+        grant_id: "grant-weekly",
+        request_id: "req_abc_123",
+      })
+      expect(claimCall.headers["User-Agent"]).toContain("claude-cli/2.1.294")
+    })
+
+    it("retries reset grants on next pass when offline before first answer (#1664)", async () => {
+      const ctx = makeCtx()
+      ctx.host.fs.exists = () => true
+      ctx.host.fs.readText = () =>
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "token-offline",
+            subscriptionType: "pro",
+          },
+        })
+      let grantsAttempts = 0
+      let nowMs = Date.parse("2026-12-07T10:00:00.000Z")
+      vi.spyOn(Date, "now").mockImplementation(() => nowMs)
+      ctx.host.http.request.mockImplementation((opts) => {
+        const url = String(opts.url)
+        if (url.includes("cedar_ember=1")) {
+          grantsAttempts += 1
+          if (grantsAttempts === 1) throw new Error("network offline")
+          return {
+            status: 200,
+            bodyText: JSON.stringify({
+              cedar_ember: {
+                eligible: true,
+                grants: [
+                  {
+                    id: "g1",
+                    resets_left: 1,
+                    ends_at: "2099-02-01T00:00:00.000Z",
+                    type: "session",
+                    usable_now: true,
+                  },
+                ],
+              },
+            }),
+          }
+        }
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            five_hour: { utilization: 10, resets_at: "2099-01-01T00:00:00.000Z" },
+          }),
+        }
+      })
+
+      const plugin = await loadPlugin()
+      const first = plugin.probe(ctx)
+      expect(grantsAttempts).toBe(1)
+      expect(first.lines.find((l) => l.label === "Rate Limit Resets")).toBeUndefined()
+
+      // 6 minutes later (past 5-min usage interval, well within 1-hour grants interval) -> retries grants!
+      nowMs += 6 * 60 * 1000
+      const second = plugin.probe(ctx)
+      expect(grantsAttempts).toBe(2)
+      expect(second.lines.find((l) => l.label === "Rate Limit Resets")?.value).toBe("1 available")
     })
   })
 })

@@ -85,6 +85,7 @@ function TextValue({ data, compact, onRefreshPlugin }: WidgetRowProps) {
       <RateLimitResetsValue
         countLabel={data.textValue ?? "0 available"}
         expiries={data.resetCreditExpiries ?? []}
+        items={data.resetCreditItems}
         pluginId={data.pluginId}
         compact={compact}
         onClaimed={() => {

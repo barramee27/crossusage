@@ -254,6 +254,7 @@ mod tests {
                 status_dot: None,
                 expiry_tooltip: None,
                 reset_credit_expiries: None,
+                reset_credit_items: None,
                 },
                 MetricLine::Text {
                     label: "Output tokens".into(),
@@ -264,6 +265,7 @@ mod tests {
                 status_dot: None,
                 expiry_tooltip: None,
                 reset_credit_expiries: None,
+                reset_credit_items: None,
                 },
                 MetricLine::Text {
                     label: "Cost".into(),
@@ -274,6 +276,7 @@ mod tests {
                 status_dot: None,
                 expiry_tooltip: None,
                 reset_credit_expiries: None,
+                reset_credit_items: None,
                 },
                 MetricLine::Progress {
                     label: "Usage".into(),

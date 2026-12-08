@@ -473,6 +473,7 @@ function TextMetricValue({
       <RateLimitResetsValue
         countLabel={line.value}
         expiries={line.resetCreditExpiries ?? []}
+        items={line.resetCreditItems}
         pluginId={pluginId}
         onClaimed={onRetry}
         compact

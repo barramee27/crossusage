@@ -324,7 +324,7 @@ fn redact_value(value: &str) -> String {
 fn redact_url(url: &str) -> String {
     static ACCOUNT_PATH_PATTERN: OnceLock<regex_lite::Regex> = OnceLock::new();
     let account_path_pattern = ACCOUNT_PATH_PATTERN.get_or_init(|| {
-        regex_lite::Regex::new(r"(?P<prefix>/accounts/)(?P<value>[^/?#]+)")
+        regex_lite::Regex::new(r"(?P<prefix>/(?:accounts|organizations)/)(?P<value>[^/?#]+)")
             .expect("valid account path regex")
     });
     let sensitive_params = [
@@ -1516,6 +1516,7 @@ pub fn inject_utils(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
                     if (opts.statusDot) line.statusDot = opts.statusDot;
                     if (opts.expiryTooltip) line.expiryTooltip = opts.expiryTooltip;
                     if (opts.resetCreditExpiries) line.resetCreditExpiries = opts.resetCreditExpiries;
+                    if (opts.resetCreditItems) line.resetCreditItems = opts.resetCreditItems;
                     return line;
                 },
                 progress: function(opts) {
@@ -4371,6 +4372,23 @@ mod tests {
         assert!(
             redacted.contains("/quotas?pageSize=200"),
             "non-sensitive path/query parts should remain visible, got: {}",
+            redacted
+        );
+    }
+
+    #[test]
+    fn redact_url_redacts_organization_id_path_segment() {
+        let url =
+            "https://api.anthropic.com/api/organizations/org-12345678-abcd-ef90/reset_rate_limits";
+        let redacted = redact_url(url);
+        assert!(
+            !redacted.contains("org-12345678-abcd-ef90"),
+            "organization path segment should be redacted, got: {}",
+            redacted
+        );
+        assert!(
+            redacted.contains("/reset_rate_limits"),
+            "endpoint suffix should remain visible, got: {}",
             redacted
         );
     }

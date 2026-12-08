@@ -3,6 +3,7 @@
   const SUBSCRIPTION_URL = BASE_URL + "/api/biz/subscription/list"
   const QUOTA_URL = BASE_URL + "/api/monitor/usage/quota/limit"
   const RESET_LIST_URL = BASE_URL + "/api/biz/customer-package-reset/list?targetType=PERSONAL"
+  const USE_RESET_URL = BASE_URL + "/api/biz/customer-package-reset/use"
   const PERIOD_MS = 5 * 60 * 60 * 1000
   const WEEK_MS = 7 * 24 * 60 * 60 * 1000
   const MONTH_MS = 30 * 24 * 60 * 60 * 1000
@@ -227,8 +228,8 @@
     if (!data || typeof data !== "object" || data.success === false) return null
     if (!data.data || typeof data.data !== "object" || Array.isArray(data.data)) return null
     const keys = [
-      { key: "fiveHourResets", window: "session" },
-      { key: "weekResets", window: "weekly" },
+      { key: "fiveHourResets", window: "session", resetType: "FIVE_HOUR" },
+      { key: "weekResets", window: "weekly", resetType: "WEEK" },
     ]
     const resets = []
     for (let i = 0; i < keys.length; i += 1) {
@@ -245,7 +246,9 @@
         if (expiresAtMs === null || recordId === null || !grantType) return null
         resets.push({
           window: keys[i].window,
+          resetType: keys[i].resetType,
           recordId: recordId,
+          grantType: grantType,
           expiresAtMs: expiresAtMs,
         })
       }
@@ -256,10 +259,31 @@
     return resets
   }
 
-  function fetchRateLimitResets(ctx, apiKey) {
+  function buildResetItems(resets) {
+    const seenWindows = {}
+    return resets.map(function (r) {
+      const isEarliestForWindow = !seenWindows[r.resetType]
+      seenWindows[r.resetType] = true
+      return {
+        expiresAt: new Date(r.expiresAtMs).toISOString(),
+        kind: r.window,
+        claimId: String(r.recordId),
+        resetType: r.resetType,
+        grantType: r.grantType,
+        usable: isEarliestForWindow,
+        confirmDetail:
+          r.window === "session"
+            ? "Refills your session limit now. This can't be undone."
+            : "Refills your weekly limit now. This can't be undone.",
+      }
+    })
+  }
+
+  function fetchRateLimitResets(ctx, apiKey, bypassCache) {
     const nowMs = Date.parse(ctx.nowIso)
     const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
     if (
+      !bypassCache &&
       resetCache &&
       resetCache.apiKey === apiKey &&
       Array.isArray(resetCache.resets) &&
@@ -292,6 +316,94 @@
       return resets.filter(function (r) { return r.expiresAtMs > effectiveNowMs })
     }
     return null
+  }
+
+  function claimResetCredit(ctx, args) {
+    const apiKey = loadApiKey(ctx)
+    if (!apiKey) {
+      ctx.host.log.error("reset claim: no Z.ai API key")
+      return "failed"
+    }
+
+    const redeemRequestId =
+      args && typeof args.redeemRequestId === "string" ? args.redeemRequestId.trim() : ""
+    const claimIdRaw = args && args.claimId != null ? String(args.claimId).trim() : ""
+    const recordId = claimIdRaw ? Number(claimIdRaw) : NaN
+    const resetType =
+      args && typeof args.resetType === "string" ? args.resetType.trim() : ""
+    const grantType =
+      args && typeof args.grantType === "string" ? args.grantType.trim() : ""
+
+    if (
+      !redeemRequestId ||
+      !Number.isInteger(recordId) ||
+      (resetType !== "FIVE_HOUR" && resetType !== "WEEK") ||
+      !grantType
+    ) {
+      ctx.host.log.error("reset claim: invalid Z.ai claim arguments")
+      return "failed"
+    }
+
+    const freshResets = fetchRateLimitResets(ctx, apiKey, true)
+    if (freshResets === null) {
+      ctx.host.log.error("reset claim: failed to fetch fresh Z.ai reset list")
+      return "failed"
+    }
+
+    // Z.ai spends a window's resets earliest first — confirm the chosen record is still earliest.
+    let earliestForWindow = null
+    for (let i = 0; i < freshResets.length; i += 1) {
+      if (freshResets[i].resetType === resetType) {
+        earliestForWindow = freshResets[i]
+        break
+      }
+    }
+    if (
+      !earliestForWindow ||
+      earliestForWindow.recordId !== recordId ||
+      earliestForWindow.grantType !== grantType
+    ) {
+      ctx.host.log.warn("reset claim: confirmed Z.ai reset is no longer its window's earliest")
+      resetCache = null
+      return "no_credit"
+    }
+
+    let resp
+    try {
+      resp = ctx.util.request({
+        method: "POST",
+        url: USE_RESET_URL,
+        headers: {
+          Authorization: "Bearer " + apiKey,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        bodyText: JSON.stringify({
+          targetType: "PERSONAL",
+          resetType: resetType,
+          recordId: recordId,
+          requestId: redeemRequestId,
+          grantType: grantType,
+        }),
+        timeoutMs: 25000,
+      })
+    } catch (e) {
+      ctx.host.log.error("reset claim: Z.ai use request failed: " + String(e))
+      return "failed"
+    }
+
+    if (!resp || resp.status < 200 || resp.status >= 300) {
+      ctx.host.log.error("reset claim: Z.ai use failed (HTTP " + String(resp && resp.status) + ")")
+      return "failed"
+    }
+
+    const parsed = ctx.util.tryParseJson(resp.bodyText)
+    if (parsed && parsed.success === true) {
+      resetCache = null
+      return "success"
+    }
+    ctx.host.log.error("reset claim: Z.ai use returned non-success payload")
+    return "failed"
   }
 
   function probe(ctx) {
@@ -346,6 +458,7 @@
         value: rateLimitResets.length + " available",
         subtitle: parts.length > 0 ? parts.join(" · ") : undefined,
         resetCreditExpiries: rateLimitResets.map(function (r) { return new Date(r.expiresAtMs).toISOString() }),
+        resetCreditItems: buildResetItems(rateLimitResets),
       }))
     }
 
@@ -356,5 +469,9 @@
     return { plan, lines }
   }
 
-  globalThis.__openusage_plugin = { id: "zai", probe }
+  function _resetState() {
+    resetCache = null
+  }
+
+  globalThis.__openusage_plugin = { id: "zai", probe, claimResetCredit, _resetState }
 })()

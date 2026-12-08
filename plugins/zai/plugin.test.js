@@ -842,5 +842,100 @@ describe("zai plugin", () => {
       subtitle: "1 Session",
     })
   })
+
+  it("emits resetCreditItems with earliest-per-window usable flag and claims exact record (#1576, #1642)", async () => {
+    const ctx = makeCtx()
+    ctx.nowIso = "2026-12-07T10:00:00.000Z"
+    mockEnvWithKey(ctx, "test-key")
+    let useBody = null
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url.includes("subscription")) {
+        return { status: 200, bodyText: JSON.stringify(SUBSCRIPTION_RESPONSE) }
+      }
+      if (opts.url.includes("customer-package-reset/list")) {
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            success: true,
+            data: {
+              fiveHourResets: [
+                { recordId: 101, available: true, expireTime: "2026-12-08 02:00:00", grantType: "MONTHLY" },
+                { recordId: 102, available: true, expireTime: "2026-12-09 02:00:00", grantType: "MONTHLY" },
+              ],
+              weekResets: [
+                { recordId: 201, available: true, expireTime: "2026-12-07 20:00:00", grantType: "BONUS" },
+              ],
+            },
+          }),
+        }
+      }
+      if (opts.url.includes("customer-package-reset/use")) {
+        useBody = JSON.parse(opts.bodyText)
+        return { status: 200, bodyText: JSON.stringify({ success: true }) }
+      }
+      return { status: 200, bodyText: JSON.stringify(QUOTA_RESPONSE) }
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    const resets = result.lines.find((l) => l.label === "Rate Limit Resets")
+    expect(resets.resetCreditItems).toEqual([
+      {
+        expiresAt: "2026-12-07T12:00:00.000Z",
+        kind: "weekly",
+        claimId: "201",
+        resetType: "WEEK",
+        grantType: "BONUS",
+        usable: true,
+        confirmDetail: "Refills your weekly limit now. This can't be undone.",
+      },
+      {
+        expiresAt: "2026-12-07T18:00:00.000Z",
+        kind: "session",
+        claimId: "101",
+        resetType: "FIVE_HOUR",
+        grantType: "MONTHLY",
+        usable: true,
+        confirmDetail: "Refills your session limit now. This can't be undone.",
+      },
+      {
+        expiresAt: "2026-12-08T18:00:00.000Z",
+        kind: "session",
+        claimId: "102",
+        resetType: "FIVE_HOUR",
+        grantType: "MONTHLY",
+        usable: false,
+        confirmDetail: "Refills your session limit now. This can't be undone.",
+      },
+    ])
+
+    // Claiming non-earliest record returns no_credit without calling /use
+    expect(
+      plugin.claimResetCredit(ctx, {
+        claimId: "102",
+        resetType: "FIVE_HOUR",
+        grantType: "MONTHLY",
+        redeemRequestId: "req-1",
+      })
+    ).toBe("no_credit")
+    expect(useBody).toBeNull()
+
+    // Claiming earliest session record succeeds with exact payload
+    expect(
+      plugin.claimResetCredit(ctx, {
+        claimId: "101",
+        resetType: "FIVE_HOUR",
+        grantType: "MONTHLY",
+        redeemRequestId: "req-2",
+      })
+    ).toBe("success")
+    expect(useBody).toEqual({
+      targetType: "PERSONAL",
+      resetType: "FIVE_HOUR",
+      recordId: 101,
+      requestId: "req-2",
+      grantType: "MONTHLY",
+    })
+  })
 })
 

@@ -18,6 +18,9 @@
     { "type": "text", "label": "This Month", "scope": "overview" },
     { "type": "progress", "label": "Key Limit", "scope": "detail" },
     { "type": "progress", "label": "Budget", "scope": "detail" },
-    { "type": "progress", "label": "Free Requests", "scope": "detail" }
+    { "type": "progress", "label": "Free Requests", "scope": "detail" },
+    { "type": "text", "label": "Yesterday", "scope": "detail" },
+    { "type": "text", "label": "Prior 30 Days", "scope": "detail" },
+    { "type": "text", "label": "Requests", "scope": "detail" }
   ]
 }

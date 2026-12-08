@@ -336,4 +336,50 @@ describe("opencode-go plugin", () => {
       "OpenCode Go not detected. Log in with OpenCode Go or use it locally first.",
     );
   });
+
+  it("resolves real plan (Go / Go Plus / Go Teams) for Console OAuth tokens with org header (#1650)", async () => {
+    const ctx = makeCtx();
+    ctx.host.fs.writeText(
+      AUTH_PATH,
+      JSON.stringify({
+        opencode: { type: "oauth", access: "console-token", orgId: "org_123" },
+      }),
+    );
+    let statusCalls = 0;
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url === "https://opencode.ai/zen/go/v1/usage") {
+        expect(opts.headers.Authorization).toBe("Bearer console-token");
+        expect(opts.headers["x-opencode-org-id"]).toBe("org_123");
+        return { status: 200, headers: {}, bodyText: JSON.stringify(API_USAGE) };
+      }
+      if (opts.url === "https://opencode.ai/console/api/go/status") {
+        statusCalls += 1;
+        expect(opts.headers.Authorization).toBe("Bearer console-token");
+        expect(opts.headers["x-org-id"]).toBe("org_123");
+        return { status: 200, headers: {}, bodyText: JSON.stringify({ product: "go-plus" }) };
+      }
+      throw new Error("unexpected url: " + opts.url);
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.plan).toBe("Go Plus");
+    expect(result.lines[0].used).toBe(12.5);
+    expect(statusCalls).toBe(1);
+  });
+
+  it("supports OPENCODE_API_KEY env var fallback alongside Console sign-in (#1780)", async () => {
+    const ctx = makeCtx();
+    ctx.host.env.get.mockImplementation((k) => (k === "OPENCODE_API_KEY" ? "env-go-key" : null));
+    ctx.host.http.request.mockImplementation((opts) => {
+      expect(opts.url).toBe("https://opencode.ai/zen/go/v1/usage");
+      expect(opts.headers.Authorization).toBe("Bearer env-go-key");
+      return { status: 200, headers: {}, bodyText: JSON.stringify(API_USAGE) };
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.plan).toBe("Go");
+    expect(result.lines[0].used).toBe(12.5);
+  });
 });

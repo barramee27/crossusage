@@ -14,18 +14,24 @@
   const MIN_USAGE_FETCH_INTERVAL_MS = 5 * 60 * 1000  // never poll more than once per 5 min
   const DEFAULT_RATE_LIMIT_BACKOFF_MS = 5 * 60 * 1000 // fallback when no Retry-After header
   const RESET_GRANTS_CHECK_INTERVAL_MS = 60 * 60 * 1000 // ask for cedar_ember at most once per hour (#1367)
+  const CLAUDE_CODE_VERSION = "2.1.294"
+  const GRANT_ID_PATTERN = /^[a-z0-9_-]{1,40}$/
+  const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
   let rateLimitedUntilMs = 0  // epoch ms; 0 = not rate-limited
   let lastUsageFetchMs = 0    // epoch ms of the most-recent API attempt
   let cachedUsageData = null  // last successful API response body (parsed JSON)
   // Cache belongs to the access+refresh credential pair — clear on login change (#953).
   let cachedUsageLoginKey = null
-  // Live plan from GET /api/oauth/profile: once per access token, including failed lookups (#1262).
+  // Live plan + organization UUID from GET /api/oauth/profile: once per access token (#1262, #1642).
   let cachedLivePlan = null
+  let cachedOrganizationUuid = null
   let cachedLivePlanTokenKey = null
-  // Hourly reset-grants check state (#1367).
+  // Hourly reset-grants check state (#1367, #1642, #1664).
   let resetGrantsLoginKey = null
   let resetGrantsCheckedAtMs = 0
+  let resetGrantsHasAnswered = false
   let cachedResetGrantsBlock = null
+  let unsettledResetClaims = {}
 
   function utf8DecodeBytes(bytes) {
     // Prefer native TextDecoder when available (QuickJS may not expose it).
@@ -576,7 +582,7 @@
         Accept: "application/json",
         "Content-Type": "application/json",
         "anthropic-beta": "oauth-2025-04-20",
-        "User-Agent": "claude-cli/2.1.280 (external, cli)",
+        "User-Agent": "claude-cli/" + CLAUDE_CODE_VERSION + " (external, cli)",
       },
       timeoutMs: 10000,
     })
@@ -592,29 +598,40 @@
         Accept: "application/json",
         "Content-Type": "application/json",
         "anthropic-beta": "oauth-2025-04-20",
-        "User-Agent": "claude-cli/2.1.280 (external, cli)",
+        "User-Agent": "claude-cli/" + CLAUDE_CODE_VERSION + " (external, cli)",
       },
       timeoutMs: 10000,
     })
   }
 
-  function resolveResetGrantsBlock(ctx, accessToken, oauth, data, nowMs) {
-    if (data && data.cedar_ember && typeof data.cedar_ember === "object") {
-      return data.cedar_ember
-    }
-    const loginKey = credentialLoginKey(ctx, oauth)
+  function resetResetGrantsStateForLogin(loginKey) {
     if (resetGrantsLoginKey !== loginKey) {
       resetGrantsLoginKey = loginKey
       resetGrantsCheckedAtMs = 0
+      resetGrantsHasAnswered = false
       cachedResetGrantsBlock = null
+      unsettledResetClaims = {}
     }
-    if (resetGrantsCheckedAtMs > 0 && nowMs - resetGrantsCheckedAtMs < RESET_GRANTS_CHECK_INTERVAL_MS) {
+  }
+
+  function resolveResetGrantsBlock(ctx, accessToken, oauth, data, nowMs, force) {
+    if (!force && data && data.cedar_ember && typeof data.cedar_ember === "object") {
+      resetResetGrantsStateForLogin(credentialLoginKey(ctx, oauth))
+      cachedResetGrantsBlock = data.cedar_ember
+      resetGrantsHasAnswered = true
+      resetGrantsCheckedAtMs = nowMs
+      return data.cedar_ember
+    }
+    const loginKey = credentialLoginKey(ctx, oauth)
+    resetResetGrantsStateForLogin(loginKey)
+    if (!force && resetGrantsCheckedAtMs > 0 && nowMs - resetGrantsCheckedAtMs < RESET_GRANTS_CHECK_INTERVAL_MS) {
       return cachedResetGrantsBlock
     }
-    resetGrantsCheckedAtMs = nowMs
+    const answered = resetGrantsHasAnswered
     try {
       const resp = fetchResetGrants(ctx, accessToken)
       if (!resp || resp.status < 200 || resp.status >= 300) {
+        resetGrantsCheckedAtMs = nowMs
         ctx.host.log.warn("reset grants lookup failed; retrying in an hour: status=" + String(resp && resp.status))
         return cachedResetGrantsBlock
       }
@@ -623,8 +640,18 @@
         parsed && parsed.cedar_ember && typeof parsed.cedar_ember === "object"
           ? parsed.cedar_ember
           : null
+      resetGrantsHasAnswered = true
+      resetGrantsCheckedAtMs = nowMs
     } catch (e) {
-      ctx.host.log.warn("reset grants lookup failed; retrying in an hour: " + String(e))
+      // #1664: A connection failure before the first answer stays due for the next pass.
+      if (answered) {
+        resetGrantsCheckedAtMs = nowMs
+      }
+      ctx.host.log.warn(
+        "reset grants lookup failed; retrying " +
+        (answered ? "in an hour" : "on the next pass") +
+        ": " + String(e)
+      )
     }
     return cachedResetGrantsBlock
   }
@@ -684,6 +711,7 @@
     if (cachedLivePlanTokenKey === accessToken) return cachedLivePlan
     cachedLivePlanTokenKey = accessToken
     cachedLivePlan = null
+    cachedOrganizationUuid = null
     try {
       const resp = fetchProfile(ctx, accessToken)
       if (!resp || resp.status < 200 || resp.status >= 300) {
@@ -691,6 +719,15 @@
         return null
       }
       const profile = ctx.util.tryParseJson(resp.bodyText)
+      if (
+        profile &&
+        typeof profile === "object" &&
+        profile.organization &&
+        typeof profile.organization.uuid === "string" &&
+        profile.organization.uuid.trim()
+      ) {
+        cachedOrganizationUuid = profile.organization.uuid.trim()
+      }
       cachedLivePlan = formatLivePlan(ctx, profile, oauth)
     } catch (e) {
       ctx.host.log.warn("profile fetch failed: " + String(e))
@@ -1127,10 +1164,61 @@
     return true
   }
 
+  function claudeGrantKind(grant) {
+    if (grant && grant.gives_back_weekly === true) return "fable"
+    const type = grant && typeof grant.type === "string" ? grant.type : ""
+    if (type === "session" || type === "weekly" || type === "full") return type
+    const clears = grant && Array.isArray(grant.clears) ? grant.clears : []
+    const hasSession = clears.indexOf("five_hour") !== -1
+    let hasOther = false
+    for (let i = 0; i < clears.length; i += 1) {
+      if (clears[i] !== "five_hour") {
+        hasOther = true
+        break
+      }
+    }
+    if (hasSession && !hasOther) return "session"
+    if (hasOther && !hasSession) return "weekly"
+    return "full"
+  }
+
+  function claudeGrantConfirmDetail(grant) {
+    const clears = grant && Array.isArray(grant.clears) ? grant.clears : []
+    if (!clears.length) return undefined
+    for (let i = 0; i < clears.length; i += 1) {
+      const c = clears[i]
+      if (c !== "five_hour" && c !== "seven_day" && c !== "seven_day_overage_included") {
+        return undefined
+      }
+    }
+    const session = clears.indexOf("five_hour") !== -1
+    const weekly = clears.indexOf("seven_day") !== -1
+    const fable = clears.indexOf("seven_day_overage_included") !== -1
+    const givesBack = grant.gives_back_weekly === true && !weekly
+    if (session && !weekly && !fable && !givesBack) return "Refills your session limit now. This can't be undone."
+    if (!session && weekly && !fable) return "Refills your weekly limit now. This can't be undone."
+    if (!session && !weekly && fable && !givesBack) return "Refills your Fable limit now. This can't be undone."
+    if (session && weekly && !fable) return "Refills your session and weekly limits now. This can't be undone."
+    if (session && !weekly && fable && !givesBack) return "Refills your session and Fable limits now. This can't be undone."
+    if (!session && weekly && fable) return "Refills your weekly and Fable limits now. This can't be undone."
+    if (session && weekly && fable) return "Refills your session, weekly and Fable limits now. This can't be undone."
+    if (session && !weekly && !fable && givesBack) {
+      return "Refills your session limit now and gives back what Fable used of your weekly limit. This can't be undone."
+    }
+    if (!session && !weekly && fable && givesBack) {
+      return "Refills your Fable limit now and gives back what Fable used of your weekly limit. This can't be undone."
+    }
+    if (session && !weekly && fable && givesBack) {
+      return "Refills your session and Fable limits now and gives back what Fable used of your weekly limit. This can't be undone."
+    }
+    return "Immediately reset your usage limits. This can't be undone."
+  }
+
   function appendClaudeResetGrants(ctx, block, lines) {
     if (!block || typeof block !== "object") return
     let count = 0
     const expiries = []
+    const items = []
     const now = Date.now()
     if (block.eligible === true && Array.isArray(block.grants)) {
       for (let i = 0; i < block.grants.length; i += 1) {
@@ -1142,7 +1230,21 @@
         if (Number.isFinite(ends) && ends <= now) continue
         count += resets
         if (Number.isFinite(ends)) {
-          for (let n = 0; n < resets; n += 1) expiries.push(ends)
+          const iso = new Date(ends).toISOString()
+          const kind = claudeGrantKind(grant)
+          const claimId = typeof grant.id === "string" && grant.id.trim() ? grant.id.trim() : undefined
+          const usable = grant.usable_now === true && grant.paused !== true
+          const confirmDetail = claudeGrantConfirmDetail(grant)
+          for (let n = 0; n < resets; n += 1) {
+            expiries.push(ends)
+            items.push({
+              expiresAt: iso,
+              kind: kind,
+              claimId: claimId,
+              usable: usable,
+              confirmDetail: confirmDetail,
+            })
+          }
         }
       }
     }
@@ -1151,7 +1253,195 @@
       label: "Rate Limit Resets",
       value: count + " available",
       resetCreditExpiries: expiries.map(function (ms) { return new Date(ms).toISOString() }),
+      resetCreditItems: items.length > 0 ? items : undefined,
     }))
+  }
+
+  function mapClaudeResetClaimOutcome(resp, hasRefreshToken, nextKind) {
+    if (!resp) return "failed"
+    const bodyText = typeof resp.bodyText === "string" ? resp.bodyText : ""
+    if (resp.status === 403 && bodyText.indexOf("scope requirement") !== -1) {
+      return "not_permitted"
+    }
+    if (resp.status === 401 && hasRefreshToken) {
+      return "not_permitted"
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+      return "failed"
+    }
+    let parsed = null
+    try {
+      parsed = JSON.parse(bodyText)
+    } catch {
+      return "failed"
+    }
+    if (!parsed || typeof parsed !== "object") return "failed"
+    const rawResult = typeof parsed.result === "string" ? parsed.result : ""
+    const code = rawResult === "unavailable" && typeof parsed.reason === "string" ? parsed.reason : rawResult
+    switch (code) {
+      case "reset":
+      case "already_used":
+        return "success"
+      case "not_limited":
+        return "nothing_to_reset"
+      case "ineligible":
+      case "no_grant":
+      case "unknown_grant":
+        return "no_credit"
+      case "not_next_grant":
+        return nextKind ? "not_next_reset:" + nextKind : "not_next_reset"
+      case "reset_unconfirmed":
+      case "stamp_indeterminate":
+        return "unconfirmed"
+      case "cooldown":
+      case "paused":
+      case "low_priority_active":
+        return "unavailable_now"
+      default:
+        return "failed"
+    }
+  }
+
+  function claimResetCredit(ctx, args) {
+    const grantId = args && typeof args.claimId === "string" ? args.claimId.trim() : ""
+    const redeemRequestId =
+      args && typeof args.redeemRequestId === "string" ? args.redeemRequestId.trim() : ""
+    if (!GRANT_ID_PATTERN.test(grantId) || !REQUEST_ID_PATTERN.test(redeemRequestId)) {
+      ctx.host.log.error("reset claim: refusing malformed Claude grant id or request id")
+      return "failed"
+    }
+
+    const creds = loadCredentials(ctx)
+    if (!creds || !creds.oauth || !creds.oauth.accessToken || !creds.oauth.accessToken.trim()) {
+      ctx.host.log.error("reset claim: no Claude OAuth credentials")
+      return "failed"
+    }
+
+    const nowMs = Date.now()
+    let accessToken = creds.oauth.accessToken.trim()
+    if (needsRefresh(ctx, creds.oauth, nowMs)) {
+      const refreshed = refreshToken(ctx, creds)
+      if (refreshed) accessToken = refreshed
+    }
+
+    const loginKey = credentialLoginKey(ctx, creds.oauth)
+    resetResetGrantsStateForLogin(loginKey)
+    if (!resetGrantsHasAnswered) {
+      resolveResetGrantsBlock(ctx, accessToken, creds.oauth, null, nowMs, true)
+    }
+    const status = cachedResetGrantsBlock
+    let chosenGrant = null
+    if (status && status.eligible === true && Array.isArray(status.grants)) {
+      for (let i = 0; i < status.grants.length; i += 1) {
+        const g = status.grants[i]
+        if (g && g.id === grantId && Number(g.resets_left) > 0) {
+          chosenGrant = g
+          break
+        }
+      }
+    }
+    if (!chosenGrant) {
+      ctx.host.log.warn("reset claim: chosen Claude grant has no reset left in last check")
+      return "no_credit"
+    }
+
+    const requestId = unsettledResetClaims[grantId] || redeemRequestId
+    if (!REQUEST_ID_PATTERN.test(requestId)) {
+      ctx.host.log.error("reset claim: refusing malformed unsettled Claude request id")
+      return "failed"
+    }
+
+    if (cachedLivePlanTokenKey !== accessToken || !cachedOrganizationUuid) {
+      lookupLivePlan(ctx, accessToken, creds.oauth)
+    }
+    const orgUuid = cachedOrganizationUuid
+    if (!orgUuid) {
+      ctx.host.log.error("reset claim: Claude organization UUID unavailable")
+      return "failed"
+    }
+
+    const oauthConfig = getOauthConfig(ctx)
+    const claimUrl =
+      oauthConfig.baseApiUrl +
+      "/api/organizations/" +
+      encodeURIComponent(orgUuid) +
+      "/reset_rate_limits"
+
+    let resp
+    try {
+      resp = ctx.util.retryOnceOnAuth({
+        request: (token) =>
+          ctx.util.request({
+            method: "POST",
+            url: claimUrl,
+            headers: {
+              Authorization: "Bearer " + String(token || accessToken).trim(),
+              Accept: "application/json",
+              "Content-Type": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "User-Agent": "claude-cli/" + CLAUDE_CODE_VERSION + " (external, cli)",
+            },
+            bodyText: JSON.stringify({
+              program: "cedar_ember",
+              grant_id: grantId,
+              request_id: requestId,
+            }),
+            timeoutMs: 25000,
+          }),
+        refresh: () => {
+          const refreshed = refreshToken(ctx, creds)
+          if (refreshed) accessToken = refreshed
+          return refreshed
+        },
+      })
+    } catch (e) {
+      unsettledResetClaims[grantId] = requestId
+      ctx.host.log.error("reset claim: Claude request exception: " + String(e))
+      return "failed"
+    }
+
+    const succeeded = resp && resp.status >= 200 && resp.status < 300
+    const parsed = succeeded ? ctx.util.tryParseJson(resp.bodyText) : null
+    if (parsed && parsed.result != null) {
+      delete unsettledResetClaims[grantId]
+    } else if (succeeded || (resp && resp.status >= 500)) {
+      unsettledResetClaims[grantId] = requestId
+    }
+
+    let nextKind = null
+    if (status.next_grant_id && Array.isArray(status.grants)) {
+      for (let i = 0; i < status.grants.length; i += 1) {
+        if (status.grants[i] && status.grants[i].id === status.next_grant_id) {
+          const candidateKind = claudeGrantKind(status.grants[i])
+          if (candidateKind !== claudeGrantKind(chosenGrant)) {
+            nextKind = candidateKind
+          }
+          break
+        }
+      }
+    }
+
+    const outcome = mapClaudeResetClaimOutcome(
+      resp,
+      Boolean(creds.oauth.refreshToken),
+      nextKind
+    )
+    if (
+      outcome === "success" ||
+      outcome === "unconfirmed" ||
+      outcome === "no_credit" ||
+      outcome === "not_next_reset" ||
+      outcome.indexOf("not_next_reset:") === 0
+    ) {
+      resetGrantsCheckedAtMs = 0
+      if (outcome === "success") {
+        const reportedLeft = parsed && Number(parsed.resets_left)
+        chosenGrant.resets_left = Number.isFinite(reportedLeft)
+          ? Math.max(0, Math.floor(reportedLeft))
+          : Math.max(0, Math.floor(Number(chosenGrant.resets_left)) - 1)
+      }
+    }
+    return outcome
   }
 
   function probe(ctx) {
@@ -1407,11 +1697,14 @@
     cachedUsageData = null
     cachedUsageLoginKey = null
     cachedLivePlan = null
+    cachedOrganizationUuid = null
     cachedLivePlanTokenKey = null
     resetGrantsLoginKey = null
     resetGrantsCheckedAtMs = 0
+    resetGrantsHasAnswered = false
     cachedResetGrantsBlock = null
+    unsettledResetClaims = {}
   }
 
-  globalThis.__openusage_plugin = { id: "claude", probe, _resetState }
+  globalThis.__openusage_plugin = { id: "claude", probe, claimResetCredit, _resetState }
 })()
