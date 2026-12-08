@@ -190,6 +190,7 @@
       return providerCred ? [providerLoader(providerCred)] : [];
     }
 
+    let targetHost = expectedHost;
     let usableProviderCred = providerCred;
     let providerMatchesHost = false;
     if (providerCred && providerCred.domain) {
@@ -197,7 +198,10 @@
       if (!normalized) {
         throw INVALID_DOMAIN_MESSAGE;
       }
-      if (expectedHost === DEFAULT_GITHUB_HOST || normalized === expectedHost) {
+      if (expectedHost === DEFAULT_GITHUB_HOST) {
+        targetHost = normalized;
+        providerMatchesHost = true;
+      } else if (normalized === expectedHost) {
         providerMatchesHost = true;
       } else {
         usableProviderCred = null;
@@ -213,13 +217,13 @@
       loaders.push(providerLoader(usableProviderCred));
     }
     loaders.push(function () {
-      return loadTokenFromKeychain(ctx, expectedHost);
+      return loadTokenFromKeychain(ctx, targetHost);
     });
     loaders.push(function () {
-      return loadTokenFromGhCli(ctx, expectedHost);
+      return loadTokenFromGhCli(ctx, targetHost);
     });
     loaders.push(function () {
-      return loadTokenFromStateFile(ctx, expectedHost);
+      return loadTokenFromStateFile(ctx, targetHost);
     });
     if (usableProviderCred && !preferProvider) {
       loaders.push(providerLoader(usableProviderCred));
