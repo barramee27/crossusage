@@ -86,6 +86,7 @@ function createProps(): AppContentProps {
     onUsageAlertCustomThresholdChange: vi.fn(),
     onUsageAlertSoundChange: vi.fn(),
     onUsagePaceAlertEnabledChange: vi.fn(),
+    onUsageUseItOrLoseItAlertEnabledChange: vi.fn(),
     onUsageSpikeAlertEnabledChange: vi.fn(),
     onUsageSpikeAlertThresholdPctChange: vi.fn(),
     onUIScaleChange: vi.fn(),

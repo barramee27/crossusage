@@ -101,6 +101,7 @@ export const USAGE_ALERT_THRESHOLD_KEY = "usageAlertThreshold";
 export const USAGE_ALERT_CUSTOM_THRESHOLD_KEY = "usageAlertCustomThreshold";
 export const USAGE_ALERT_SOUND_KEY = "usageAlertSound";
 export const USAGE_PACE_ALERT_ENABLED_KEY = "usagePaceAlertEnabled";
+export const USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED_KEY = "usageUseItOrLoseItAlertEnabled";
 export const USAGE_SPIKE_ALERT_ENABLED_KEY = "usageSpikeAlertEnabled";
 export const USAGE_SPIKE_ALERT_THRESHOLD_PCT_KEY = "usageSpikeAlertThresholdPct";
 
@@ -137,6 +138,7 @@ export const DEFAULT_USAGE_ALERT_THRESHOLD: UsageAlertThreshold = 20;
 export const DEFAULT_USAGE_ALERT_CUSTOM_THRESHOLD: number | null = null;
 export const DEFAULT_USAGE_ALERT_SOUND: UsageAlertSound = "Basso";
 export const DEFAULT_USAGE_PACE_ALERT_ENABLED = true;
+export const DEFAULT_USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED = false;
 export type UsageSpikeAlertThresholdPct = 25 | 50 | 100;
 export const DEFAULT_USAGE_SPIKE_ALERT_ENABLED = false;
 export const DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT: UsageSpikeAlertThresholdPct = 50;
@@ -1089,6 +1091,17 @@ export async function saveUsagePaceAlertEnabled(value: boolean): Promise<void> {
   await store.save();
 }
 
+export async function loadUsageUseItOrLoseItAlertEnabled(): Promise<boolean> {
+  const stored = await store.get<unknown>(USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED_KEY);
+  if (typeof stored === "boolean") return stored;
+  return DEFAULT_USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED;
+}
+
+export async function saveUsageUseItOrLoseItAlertEnabled(value: boolean): Promise<void> {
+  await store.set(USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED_KEY, value);
+  await store.save();
+}
+
 export function isUsageSpikeAlertThresholdPct(
   value: unknown,
 ): value is UsageSpikeAlertThresholdPct {
@@ -1401,6 +1414,10 @@ export async function resetAllUserPreferences(): Promise<void> {
   await store.set(USAGE_ALERT_CUSTOM_THRESHOLD_KEY, DEFAULT_USAGE_ALERT_CUSTOM_THRESHOLD);
   await store.set(USAGE_ALERT_SOUND_KEY, DEFAULT_USAGE_ALERT_SOUND);
   await store.set(USAGE_PACE_ALERT_ENABLED_KEY, DEFAULT_USAGE_PACE_ALERT_ENABLED);
+  await store.set(
+    USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED_KEY,
+    DEFAULT_USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED,
+  );
   await store.set(USAGE_SPIKE_ALERT_ENABLED_KEY, DEFAULT_USAGE_SPIKE_ALERT_ENABLED);
   await store.set(USAGE_SPIKE_ALERT_THRESHOLD_PCT_KEY, DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT);
   await store.set(UI_SCALE_KEY, DEFAULT_UI_SCALE);

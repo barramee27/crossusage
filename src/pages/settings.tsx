@@ -1243,6 +1243,8 @@ interface SettingsPageProps {
   onUsageAlertSoundChange: (value: UsageAlertSound) => void;
   usagePaceAlertEnabled: boolean;
   onUsagePaceAlertEnabledChange: (value: boolean) => void;
+  usageUseItOrLoseItAlertEnabled?: boolean;
+  onUsageUseItOrLoseItAlertEnabledChange?: (value: boolean) => void;
   usageSpikeAlertEnabled: boolean;
   onUsageSpikeAlertEnabledChange: (value: boolean) => void;
   usageSpikeAlertThresholdPct: import("@/lib/settings").UsageSpikeAlertThresholdPct;
@@ -1305,6 +1307,8 @@ export function SettingsPage({
   onUsageAlertSoundChange,
   usagePaceAlertEnabled,
   onUsagePaceAlertEnabledChange,
+  usageUseItOrLoseItAlertEnabled = false,
+  onUsageUseItOrLoseItAlertEnabledChange,
   usageSpikeAlertEnabled,
   onUsageSpikeAlertEnabledChange,
   usageSpikeAlertThresholdPct,
@@ -2092,6 +2096,14 @@ export function SettingsPage({
                 onCheckedChange={(checked) => onUsagePaceAlertEnabledChange(checked === true)}
               />
               Warn when on pace to run out before reset
+            </label>
+            <label className="flex items-center gap-2 text-sm select-none text-foreground">
+              <Checkbox
+                key={`usage-use-it-or-lose-it-alert-enabled-${usageUseItOrLoseItAlertEnabled}`}
+                checked={usageUseItOrLoseItAlertEnabled}
+                onCheckedChange={(checked) => onUsageUseItOrLoseItAlertEnabledChange?.(checked === true)}
+              />
+              Use it or lose it (over 50% left within 24h of reset)
             </label>
             <label className="flex items-center gap-2 text-sm select-none text-foreground">
               <Checkbox

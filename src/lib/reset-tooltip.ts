@@ -80,7 +80,7 @@ export function formatResetRelativeLabel(
   if (resetsAtMs === null) return null
   const deltaMs = resetsAtMs - nowMs
   if (deltaMs < RESET_SOON_THRESHOLD_MS) return t("reset.resetsSoon")
-  const durationText = formatCompactDuration(deltaMs)
+  const durationText = formatCompactDuration(deltaMs, nowMs)
   return durationText ? t("reset.resetsIn", { duration: durationText }) : null
 }
 

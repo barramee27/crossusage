@@ -45,7 +45,7 @@ describe("reset-tooltip", () => {
         label: "Session",
         sessionStartSignal: "missingResetDate",
       }),
-    ).toBe("Resets in 5h 0m")
+    ).toBe("Resets in 5h")
 
     expect(
       formatResetRelativeLabel(nowMs, null, {

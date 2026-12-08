@@ -19,6 +19,7 @@ import {
   DEFAULT_USAGE_ALERT_ENABLED,
   DEFAULT_USAGE_ALERT_SOUND,
   DEFAULT_USAGE_PACE_ALERT_ENABLED,
+  DEFAULT_USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED,
   DEFAULT_USAGE_SPIKE_ALERT_ENABLED,
   DEFAULT_USAGE_SPIKE_ALERT_THRESHOLD_PCT,
   DEFAULT_USAGE_ALERT_THRESHOLD,
@@ -43,6 +44,7 @@ import {
   loadUsageAlertEnabled,
   loadUsageAlertSound,
   loadUsagePaceAlertEnabled,
+  loadUsageUseItOrLoseItAlertEnabled,
   loadUsageSpikeAlertEnabled,
   loadUsageSpikeAlertThresholdPct,
   loadUsageAlertThreshold,
@@ -121,6 +123,7 @@ type UseSettingsBootstrapArgs = {
   setCustomUsageAlertThreshold: (value: number | null) => void
   setUsageAlertSound: (value: UsageAlertSound) => void
   setUsagePaceAlertEnabled: (value: boolean) => void
+  setUsageUseItOrLoseItAlertEnabled: (value: boolean) => void
   setUsageSpikeAlertEnabled: (value: boolean) => void
   setUsageSpikeAlertThresholdPct: (value: import("@/lib/settings").UsageSpikeAlertThresholdPct) => void
   setOnboardingComplete: (value: boolean) => void
@@ -157,6 +160,7 @@ export function useSettingsBootstrap({
   setCustomUsageAlertThreshold,
   setUsageAlertSound,
   setUsagePaceAlertEnabled,
+  setUsageUseItOrLoseItAlertEnabled,
   setUsageSpikeAlertEnabled,
   setUsageSpikeAlertThresholdPct,
   setOnboardingComplete,
@@ -445,6 +449,13 @@ export function useSettingsBootstrap({
           console.error("Failed to load usage pace alert enabled:", error)
         }
 
+        let storedUsageUseItOrLoseItAlertEnabled = DEFAULT_USAGE_USE_IT_OR_LOSE_IT_ALERT_ENABLED
+        try {
+          storedUsageUseItOrLoseItAlertEnabled = await loadUsageUseItOrLoseItAlertEnabled()
+        } catch (error) {
+          console.error("Failed to load use-it-or-lose-it alert enabled:", error)
+        }
+
         let storedUsageSpikeAlertEnabled = DEFAULT_USAGE_SPIKE_ALERT_ENABLED
         try {
           storedUsageSpikeAlertEnabled = await loadUsageSpikeAlertEnabled()
@@ -486,6 +497,7 @@ export function useSettingsBootstrap({
           setCustomUsageAlertThreshold(storedUsageAlertCustomThreshold)
           setUsageAlertSound(storedUsageAlertSound)
           setUsagePaceAlertEnabled(storedUsagePaceAlertEnabled)
+          setUsageUseItOrLoseItAlertEnabled(storedUsageUseItOrLoseItAlertEnabled)
           setUsageSpikeAlertEnabled(storedUsageSpikeAlertEnabled)
           setUsageSpikeAlertThresholdPct(storedUsageSpikeAlertThresholdPct)
           setOnboardingComplete(onboardingDone)

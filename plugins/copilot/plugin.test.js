@@ -599,4 +599,79 @@ describe("copilot plugin", () => {
     expect(extra).toBeTruthy();
     expect(extra.value).toBe("12");
   });
+
+  it("supports GitHub Enterprise on GHE.com via GH_HOST and gh:<host> keychain", async () => {
+    const ctx = makePluginTestContext();
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "https://octocorp.ghe.com/settings" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "gh:octocorp.ghe.com") return "ghu_enterprise";
+      return null;
+    });
+    mockUsageOk(ctx);
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
+    const call = ctx.host.http.request.mock.calls[0][0];
+    expect(call.url).toBe("https://api.octocorp.ghe.com/copilot_internal/user");
+    expect(call.headers.Authorization).toBe("token ghu_enterprise");
+  });
+
+  it("expands bare company name in GH_HOST to <name>.ghe.com and routes org billing there", async () => {
+    const ctx = makePluginTestContext();
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "octocorp" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "gh:octocorp.ghe.com") return "ghu_ent_org";
+      return null;
+    });
+    ctx.host.http.request
+      .mockReturnValueOnce({
+        status: 200,
+        bodyText: JSON.stringify({
+          copilot_plan: "enterprise",
+          token_based_billing: true,
+          quota_snapshots: {},
+        }),
+      })
+      .mockReturnValueOnce({
+        status: 200,
+        bodyText: JSON.stringify([{ login: "octo-org" }]),
+      })
+      .mockReturnValueOnce({
+        status: 200,
+        bodyText: JSON.stringify({
+          usageItems: [
+            { product: "copilot", unitType: "ai-credits", grossQuantity: 250, netAmount: 12.5 },
+          ],
+        }),
+      });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(ctx.host.http.request.mock.calls[0][0].url).toBe(
+      "https://api.octocorp.ghe.com/copilot_internal/user",
+    );
+    expect(ctx.host.http.request.mock.calls[1][0].url).toBe(
+      "https://api.octocorp.ghe.com/user/orgs?per_page=100",
+    );
+    expect(ctx.host.http.request.mock.calls[2][0].url).toBe(
+      "https://api.octocorp.ghe.com/orgs/octo-org/settings/billing/usage/summary",
+    );
+    expect(result.lines.find((l) => l.label === "Org Credits")?.value).toBe("250 credits");
+  });
+
+  it("rejects non-GHE.com custom hosts in GH_HOST", async () => {
+    const ctx = makePluginTestContext();
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "github.example.com" : null,
+    );
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow(
+      "OpenUsage works with GitHub Enterprise on GHE.com. Enter an address like octocorp.ghe.com.",
+    );
+  });
 });

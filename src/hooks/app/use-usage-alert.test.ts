@@ -106,4 +106,130 @@ describe("useUsageAlert", () => {
 
     expect(sendNotificationAsync).not.toHaveBeenCalled()
   })
+
+  it("does not re-fire pace alert when a rolling reset moves forward before expiring", () => {
+    useAppPreferencesStore.getState().setUsageAlertThreshold(5)
+    const now = Date.parse("2026-06-01T12:00:00.000Z")
+    const dateSpy = vi.spyOn(Date, "now").mockReturnValue(now)
+    try {
+      const { result } = renderHook(() => useUsageAlert())
+      const firstReset = new Date(now + 3 * 24 * 60 * 60 * 1000).toISOString()
+      const shiftedReset = new Date(now + 3 * 24 * 60 * 60 * 1000 + 5 * 60 * 1000).toISOString()
+
+      result.current.checkUsageAlert(
+        makeOutput({
+          lines: [
+            {
+              type: "progress",
+              label: "Total usage",
+              used: 80,
+              limit: 100,
+              format: { kind: "percent" },
+              resetsAt: firstReset,
+              periodDurationMs: WEEK_MS,
+            },
+          ],
+        }),
+      )
+      expect(sendNotificationAsync).toHaveBeenCalledTimes(1)
+
+      // Rolling session reset shifts forward 5 minutes before the old reset expired: must NOT re-fire.
+      result.current.checkUsageAlert(
+        makeOutput({
+          lines: [
+            {
+              type: "progress",
+              label: "Total usage",
+              used: 82,
+              limit: 100,
+              format: { kind: "percent" },
+              resetsAt: shiftedReset,
+              periodDurationMs: WEEK_MS,
+            },
+          ],
+        }),
+      )
+      expect(sendNotificationAsync).toHaveBeenCalledTimes(1)
+
+      // Once the old reset has actually passed, a new window CAN alert again.
+      const nextNow = Date.parse(firstReset) + 2 * 24 * 60 * 60 * 1000
+      dateSpy.mockReturnValue(nextNow)
+      const nextWindowReset = new Date(nextNow + 5 * 24 * 60 * 60 * 1000).toISOString()
+      result.current.checkUsageAlert(
+        makeOutput({
+          lines: [
+            {
+              type: "progress",
+              label: "Total usage",
+              used: 80,
+              limit: 100,
+              format: { kind: "percent" },
+              resetsAt: nextWindowReset,
+              periodDurationMs: WEEK_MS,
+            },
+          ],
+        }),
+      )
+      expect(sendNotificationAsync).toHaveBeenCalledTimes(2)
+    } finally {
+      dateSpy.mockRestore()
+    }
+  })
+
+  it("fires Use It or Lose It once per window when >50% remains within 24h of a weekly reset", () => {
+    useAppPreferencesStore.getState().setUsageUseItOrLoseItAlertEnabled(true)
+    useAppPreferencesStore.getState().setUsagePaceAlertEnabled(false)
+    const now = Date.parse("2026-06-01T12:00:00.000Z")
+    const dateSpy = vi.spyOn(Date, "now").mockReturnValue(now)
+    try {
+      const { result } = renderHook(() => useUsageAlert())
+      const resetsSoon = new Date(now + 6 * 60 * 60 * 1000).toISOString()
+      const output = makeOutput({
+        lines: [
+          {
+            type: "progress",
+            label: "Weekly",
+            used: 30,
+            limit: 100,
+            format: { kind: "percent" },
+            resetsAt: resetsSoon,
+            periodDurationMs: WEEK_MS,
+          },
+          {
+            type: "progress",
+            label: "Session",
+            used: 10,
+            limit: 100,
+            format: { kind: "percent" },
+            resetsAt: new Date(now + 2 * 60 * 60 * 1000).toISOString(),
+            periodDurationMs: 5 * 60 * 60 * 1000,
+          },
+          {
+            type: "progress",
+            label: "Extra Usage",
+            used: 10,
+            limit: 100,
+            format: { kind: "dollars" },
+            resetsAt: resetsSoon,
+            periodDurationMs: 30 * 24 * 60 * 60 * 1000,
+          },
+        ],
+      })
+
+      result.current.checkUsageAlert(output)
+      expect(sendNotificationAsync).toHaveBeenCalledTimes(1)
+      expect(sendNotificationAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Use It or Lose It",
+          body: "Cursor (Weekly) — 70% left, resets in 6h",
+        }),
+      )
+
+      // Calling again in the same window does not duplicate.
+      result.current.checkUsageAlert(output)
+      expect(sendNotificationAsync).toHaveBeenCalledTimes(1)
+    } finally {
+      dateSpy.mockRestore()
+    }
+  })
 })

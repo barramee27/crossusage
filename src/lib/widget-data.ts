@@ -1,8 +1,8 @@
 import type { BarChartPoint, MetricLine } from "@/lib/plugin-types"
-import type { DisplayMode, ResetTimerDisplayMode } from "@/lib/settings"
-import { calculatePaceStatus, type PaceStatus } from "@/lib/pace-status"
+import type { DisplayMode, ResetTimerDisplayMode, TimeFormatMode } from "@/lib/settings"
+import { calculateElapsedShare, calculatePaceStatus, type PaceStatus } from "@/lib/pace-status"
 import { formatRunsOutText } from "@/lib/pace-tooltip"
-import { formatResetRelativeLabel } from "@/lib/reset-tooltip"
+import { formatResetAbsoluteLabel, formatResetRelativeLabel } from "@/lib/reset-tooltip"
 import { isProgressLine } from "@/lib/primary-progress-line"
 import { clamp01, formatCountNumber } from "@/lib/utils"
 import { formatMoney } from "@/lib/locale-format"
@@ -23,6 +23,8 @@ export type WidgetData = {
   textSecondary: string | null
   paceStatus: PaceStatus | null
   paceDetail: string | null
+  /** Even-pace elapsed share (0..1) on the progress track, when applicable. */
+  paceMark?: number | null
   isLimitReached: boolean
   barChartPoints?: BarChartPoint[]
   barChartNote?: string
@@ -84,9 +86,18 @@ export function resolveWidgetData(args: {
   line: MetricLine | undefined
   displayMode: DisplayMode
   resetTimerDisplayMode: ResetTimerDisplayMode
+  timeFormatMode?: TimeFormatMode
   nowMs?: number
 }): WidgetData | null {
-  const { metricId, displayName, line, displayMode, resetTimerDisplayMode, nowMs = Date.now() } = args
+  const {
+    metricId,
+    displayName,
+    line,
+    displayMode,
+    resetTimerDisplayMode,
+    timeFormatMode = "auto",
+    nowMs = Date.now(),
+  } = args
   if (!line) return null
 
   if (line.type === "barChart") {
@@ -138,6 +149,10 @@ export function resolveWidgetData(args: {
         }
       }
     }
+    let paceMark: number | null = null
+    if (resetsAtMs != null && periodDurationMs != null && periodDurationMs > 0 && !(limit > 0 && used >= limit)) {
+      paceMark = calculateElapsedShare(resetsAtMs, periodDurationMs, nowMs)
+    }
     const resetLabel =
       resetTimerDisplayMode === "relative"
         ? formatResetRelativeLabel(nowMs, line.resetsAt, {
@@ -146,9 +161,7 @@ export function resolveWidgetData(args: {
             label: line.label,
             sessionStartSignal: line.sessionStartSignal,
           })
-        : line.resetsAt
-          ? `Resets ${line.resetsAt}`
-          : null
+        : formatResetAbsoluteLabel(nowMs, line.resetsAt, timeFormatMode)
 
     return {
       metricId,
@@ -164,6 +177,7 @@ export function resolveWidgetData(args: {
       textSecondary: resetLabel,
       paceStatus,
       paceDetail,
+      paceMark,
       isLimitReached: limit > 0 && used >= limit,
       color: line.color,
     }

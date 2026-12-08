@@ -116,3 +116,81 @@ export function stableResetKeyMs(resetsAtMs: number): number {
   if (!Number.isFinite(resetsAtMs)) return resetsAtMs
   return Math.round(resetsAtMs / 60_000) * 60_000
 }
+
+const RESET_ADVANCE_TOLERANCE_MS = 60_000
+const USE_IT_OR_LOSE_IT_WINDOW_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Fraction of the current quota period that has elapsed (0..1),
+ * or null if the period has not meaningfully started or has already ended.
+ */
+export function calculateElapsedShare(
+  resetsAtMs: number,
+  periodDurationMs: number,
+  nowMs: number,
+): number | null {
+  if (
+    !Number.isFinite(resetsAtMs) ||
+    !Number.isFinite(periodDurationMs) ||
+    !Number.isFinite(nowMs) ||
+    periodDurationMs <= 0
+  ) {
+    return null
+  }
+  const periodStartMs = resetsAtMs - periodDurationMs
+  const elapsedMs = nowMs - periodStartMs
+  if (elapsedMs <= 0 || nowMs >= resetsAtMs) return null
+  if (elapsedMs < minimumElapsedMs(periodDurationMs)) return null
+  return Math.min(1, Math.max(0, elapsedMs / periodDurationMs))
+}
+
+/**
+ * Start a new alert window only after the previous reset time has passed
+ * AND the new reset time moved forward past sub-minute jitter.
+ * Prevents rolling-window sessions (whose reset slides forward before expiring)
+ * from re-triggering alerts within the same window.
+ */
+export function hasResetWindowAdvanced(
+  resetsAtMs: number,
+  previousResetMs: number,
+  nowMs: number,
+): boolean {
+  if (
+    !Number.isFinite(resetsAtMs) ||
+    !Number.isFinite(previousResetMs) ||
+    !Number.isFinite(nowMs)
+  ) {
+    return false
+  }
+  return previousResetMs <= nowMs && resetsAtMs - previousResetMs > RESET_ADVANCE_TOLERANCE_MS
+}
+
+/**
+ * "Use It or Lose It": a non-dollar limit with period > 24h that resets within 24h
+ * and still has more than 50% remaining.
+ */
+export function isUnusedNearReset(args: {
+  used: number
+  limit: number
+  formatKind: "percent" | "dollars" | "count"
+  resetsAtMs: number
+  periodDurationMs: number
+  nowMs: number
+}): boolean {
+  const { used, limit, formatKind, resetsAtMs, periodDurationMs, nowMs } = args
+  if (formatKind === "dollars") return false
+  if (
+    !Number.isFinite(used) ||
+    !Number.isFinite(limit) ||
+    !Number.isFinite(resetsAtMs) ||
+    !Number.isFinite(periodDurationMs) ||
+    !Number.isFinite(nowMs)
+  ) {
+    return false
+  }
+  if (limit <= 0 || periodDurationMs <= USE_IT_OR_LOSE_IT_WINDOW_MS) return false
+  const remainingMs = resetsAtMs - nowMs
+  if (remainingMs <= 0 || remainingMs > USE_IT_OR_LOSE_IT_WINDOW_MS) return false
+  const remainingPct = Math.round(((limit - used) / limit) * 100)
+  return remainingPct > 50
+}
