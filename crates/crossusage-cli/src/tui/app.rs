@@ -124,6 +124,7 @@ fn loading_placeholder(plugin: &LoadedPlugin) -> PluginOutput {
         status_dot: None,
         expiry_tooltip: None,
         reset_credit_expiries: None,
+        reset_credit_items: None,
         }],
         icon_url: plugin.icon_data_url.clone(),
     }
@@ -164,6 +165,7 @@ fn probe_error_output(plugin: &LoadedPlugin, message: String) -> PluginOutput {
         status_dot: None,
         expiry_tooltip: None,
         reset_credit_expiries: None,
+        reset_credit_items: None,
         }],
         icon_url: plugin.icon_data_url.clone(),
     }

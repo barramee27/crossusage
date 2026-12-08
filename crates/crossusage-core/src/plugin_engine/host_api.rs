@@ -63,7 +63,7 @@ fn log_probe_deadline_skip(plugin_id: &str, operation: &str) {
     );
 }
 
-const WHITELISTED_ENV_VARS: [&str; 27] = [
+const WHITELISTED_ENV_VARS: [&str; 28] = [
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -91,6 +91,7 @@ const WHITELISTED_ENV_VARS: [&str; 27] = [
     "GEMINI_COOKIE",
     "NEURALWATT_API_KEY",
     "FIREWORKS_API_KEY",
+    "OPENCODE_API_KEY",
 ];
 
 const FIRECTL_TIMEOUT_SECS: u64 = 15;
@@ -324,7 +325,7 @@ fn redact_value(value: &str) -> String {
 fn redact_url(url: &str) -> String {
     static ACCOUNT_PATH_PATTERN: OnceLock<regex_lite::Regex> = OnceLock::new();
     let account_path_pattern = ACCOUNT_PATH_PATTERN.get_or_init(|| {
-        regex_lite::Regex::new(r"(?P<prefix>/accounts/)(?P<value>[^/?#]+)")
+        regex_lite::Regex::new(r"(?P<prefix>/(?:accounts|organizations)/)(?P<value>[^/?#]+)")
             .expect("valid account path regex")
     });
     let sensitive_params = [
@@ -1516,6 +1517,7 @@ pub fn inject_utils(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
                     if (opts.statusDot) line.statusDot = opts.statusDot;
                     if (opts.expiryTooltip) line.expiryTooltip = opts.expiryTooltip;
                     if (opts.resetCreditExpiries) line.resetCreditExpiries = opts.resetCreditExpiries;
+                    if (opts.resetCreditItems) line.resetCreditItems = opts.resetCreditItems;
                     return line;
                 },
                 progress: function(opts) {
@@ -4148,10 +4150,11 @@ mod tests {
             "OLLAMA_SESSION_COOKIE",
             "OLLAMA_COOKIE",
             "GEMINI_COOKIE",
+            "OPENCODE_API_KEY",
         ] {
             assert!(
                 WHITELISTED_ENV_VARS.contains(&name),
-                "{name} must be whitelisted for Ollama/Gemini auth compatibility"
+                "{name} must be whitelisted for provider auth compatibility"
             );
         }
 
@@ -4371,6 +4374,23 @@ mod tests {
         assert!(
             redacted.contains("/quotas?pageSize=200"),
             "non-sensitive path/query parts should remain visible, got: {}",
+            redacted
+        );
+    }
+
+    #[test]
+    fn redact_url_redacts_organization_id_path_segment() {
+        let url =
+            "https://api.anthropic.com/api/organizations/org-12345678-abcd-ef90/reset_rate_limits";
+        let redacted = redact_url(url);
+        assert!(
+            !redacted.contains("org-12345678-abcd-ef90"),
+            "organization path segment should be redacted, got: {}",
+            redacted
+        );
+        assert!(
+            redacted.contains("/reset_rate_limits"),
+            "endpoint suffix should remain visible, got: {}",
             redacted
         );
     }

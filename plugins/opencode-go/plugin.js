@@ -3,6 +3,8 @@
   const AUTH_PATH = "~/.local/share/opencode/auth.json";
   const DB_PATH = "~/.local/share/opencode/opencode.db";
   const USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
+  const GO_STATUS_URL = "https://opencode.ai/console/api/go/status";
+  const PLAN_CACHE_TTL_MS = 60 * 60 * 1000;
   const LEGACY_CREDENTIALS_IMPORT_MIGRATION_ID = "20260805200742_import_legacy_credentials";
   const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
   const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -13,6 +15,7 @@
     weekly: 30,
     monthly: 60,
   };
+  let planCache = null;
 
   const HISTORY_EXISTS_SQL = `
     SELECT 1 AS present
@@ -163,31 +166,66 @@
     }
   }
 
-  function loadAuthKey(ctx) {
-    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey()
+  function readNonEmptyString(value) {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+
+  function parseAuthEntry(entry) {
+    if (!entry || typeof entry !== "object") return null;
+    const apiKey = readNonEmptyString(entry.key);
+    if (apiKey) {
+      return { token: apiKey, kind: "apiKey", orgId: null };
+    }
+    const accessToken =
+      readNonEmptyString(entry.access) ||
+      readNonEmptyString(entry.accessToken) ||
+      readNonEmptyString(entry.access_token);
+    if (accessToken) {
+      const orgId =
+        readNonEmptyString(entry.orgId) ||
+        readNonEmptyString(entry.org_id) ||
+        readNonEmptyString(entry.organizationId) ||
+        null;
+      return { token: accessToken, kind: "oauth", orgId };
+    }
+    return null;
+  }
+
+  function loadAuthCredential(ctx) {
+    const providerKey = ctx.util.providerApiKey && ctx.util.providerApiKey();
     if (providerKey) {
-      ctx.host.log.info("api key loaded from provider account")
-      return providerKey
+      ctx.host.log.info("api key loaded from provider account");
+      return { token: providerKey, kind: "apiKey", orgId: null };
     }
     const dbResult = loadGoKeyFromDatabases(ctx);
-    if (dbResult.key) return dbResult.key;
-    if (dbResult.imported) return null;
+    if (dbResult.credential) return dbResult.credential;
 
-    if (ctx.host.fs.exists(AUTH_PATH)) {
+    if (!dbResult.imported && ctx.host.fs.exists(AUTH_PATH)) {
       try {
         const text = ctx.host.fs.readText(AUTH_PATH);
         const parsed = ctx.util.tryParseJson(text);
         if (!parsed || typeof parsed !== "object") {
           ctx.host.log.warn("opencode auth file is not valid json");
         } else {
-          const entry = parsed[PROVIDER_ID];
-          const key = entry && typeof entry.key === "string" ? entry.key.trim() : "";
-          if (key) return key;
+          const goEntry = parseAuthEntry(parsed[PROVIDER_ID]);
+          if (goEntry) return goEntry;
+          const consoleEntry = parseAuthEntry(parsed.opencode);
+          if (consoleEntry && consoleEntry.kind === "oauth") return consoleEntry;
         }
       } catch (e) {
         ctx.host.log.warn("opencode auth read failed: " + String(e));
       }
     }
+
+    try {
+      const envKey = readNonEmptyString(ctx.host.env && ctx.host.env.get("OPENCODE_API_KEY"));
+      if (envKey) return { token: envKey, kind: "apiKey", orgId: null };
+    } catch (e) {
+      ctx.host.log.warn("opencode env read failed: " + String(e));
+    }
+
     return null;
   }
 
@@ -197,7 +235,7 @@
       LEGACY_CREDENTIALS_IMPORT_MIGRATION_ID +
       "' LIMIT 1";
     const sql =
-      "SELECT json_extract(value,'$.key') AS key FROM credential WHERE integration_id = 'opencode-go' AND (active IS NULL OR active = 1) ORDER BY active DESC, time_updated DESC, id DESC LIMIT 1";
+      "SELECT json_extract(value,'$.key') AS key, json_extract(value,'$.access') AS access, COALESCE(json_extract(value,'$.orgId'), json_extract(value,'$.org_id')) AS orgId FROM credential WHERE integration_id IN ('opencode-go', 'opencode') AND (active IS NULL OR active = 1) ORDER BY CASE WHEN integration_id = 'opencode-go' THEN 0 ELSE 1 END, active DESC, time_updated DESC, id DESC LIMIT 1";
     const paths = [DB_PATH, DB_PATH.replace(/opencode\.db$/, "opencode-next.db")];
     let anyImported = false;
     for (let i = 0; i < paths.length; i += 1) {
@@ -207,12 +245,18 @@
       if (imported) anyImported = true;
       const result = queryRows(ctx, sql, paths[i]);
       const row = result.ok && result.rows[0];
-      const key = row && (row.key || row["json_extract(value,'$.key')"]);
-      if (typeof key === "string" && key.trim()) {
-        return { imported, key: key.trim() };
+      if (!row || typeof row !== "object") continue;
+      const key = readNonEmptyString(row.key || row["json_extract(value,'$.key')"]);
+      if (key) {
+        return { imported, credential: { token: key, kind: "apiKey", orgId: null } };
+      }
+      const access = readNonEmptyString(row.access || row["json_extract(value,'$.access')"]);
+      if (access) {
+        const orgId = readNonEmptyString(row.orgId) || null;
+        return { imported, credential: { token: access, kind: "oauth", orgId } };
       }
     }
-    return { imported: anyImported, key: null };
+    return { imported: anyImported, credential: null };
   }
 
   function hasHistory(ctx) {
@@ -321,17 +365,76 @@
     return fallbackMs;
   }
 
-  function fetchGoMeters(ctx, apiKey) {
+  function mapGoPlanName(product) {
+    switch (product) {
+      case "go":
+        return "Go";
+      case "go-plus":
+        return "Go Plus";
+      case "go-teams":
+        return "Go Teams";
+      default:
+        return null;
+    }
+  }
+
+  function fetchGoPlan(ctx, credential) {
+    if (!credential || credential.kind !== "oauth") return "Go";
+    const nowMs = readNowMs();
+    const cacheKey = credential.token + "|" + String(credential.orgId || "");
+    if (
+      planCache &&
+      planCache.key === cacheKey &&
+      nowMs - planCache.fetchedAtMs >= 0 &&
+      nowMs - planCache.fetchedAtMs < PLAN_CACHE_TTL_MS
+    ) {
+      return planCache.plan || "Go";
+    }
+
+    let plan = null;
+    try {
+      const headers = {
+        Authorization: "Bearer " + credential.token,
+        Accept: "application/json",
+      };
+      if (credential.orgId) {
+        headers["x-org-id"] = credential.orgId;
+      }
+      const resp = ctx.host.http.request({
+        method: "GET",
+        url: GO_STATUS_URL,
+        headers,
+        timeoutMs: 10000,
+      });
+      if (resp && resp.status >= 200 && resp.status < 300) {
+        const parsed = ctx.util.tryParseJson(resp.bodyText);
+        plan = mapGoPlanName(parsed && parsed.product);
+      }
+    } catch (e) {
+      ctx.host.log.warn("OpenCode Go plan lookup failed: " + String(e));
+    }
+    if (plan !== null) {
+      planCache = { key: cacheKey, fetchedAtMs: nowMs, plan };
+      return plan;
+    }
+    return "Go";
+  }
+
+  function fetchGoMeters(ctx, credential) {
     const capturedAtMs = readNowMs();
+    const headers = {
+      Authorization: "Bearer " + credential.token,
+      Accept: "application/json",
+    };
+    if (credential.orgId) {
+      headers["x-opencode-org-id"] = credential.orgId;
+    }
     let resp;
     try {
       resp = ctx.host.http.request({
         method: "GET",
         url: USAGE_URL,
-        headers: {
-          Authorization: "Bearer " + apiKey,
-          Accept: "application/json",
-        },
+        headers,
         timeoutMs: 15000,
       });
     } catch (e) {
@@ -351,7 +454,9 @@
       throw "OpenCode Go key was rejected. Log into OpenCode Go again.";
     }
     if (status === 403 && errorType === "EntitlementError") {
-      throw "No OpenCode Go subscription on this key.";
+      throw credential.kind === "oauth"
+        ? "No OpenCode Go subscription on this account."
+        : "No OpenCode Go subscription on this key.";
     }
     if (status === null || status < 200 || status >= 300) {
       throw "OpenCode Go usage API failed (HTTP " + String(status) + ").";
@@ -409,9 +514,11 @@
   }
 
   function probe(ctx) {
-    const authKey = loadAuthKey(ctx);
-    if (authKey) {
-      return { plan: "Go", lines: fetchGoMeters(ctx, authKey) };
+    const credential = loadAuthCredential(ctx);
+    if (credential) {
+      const lines = fetchGoMeters(ctx, credential);
+      const plan = fetchGoPlan(ctx, credential);
+      return { plan, lines };
     }
 
     const history = hasHistory(ctx);
@@ -430,5 +537,9 @@
     };
   }
 
-  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe };
+  function _resetState() {
+    planCache = null;
+  }
+
+  globalThis.__openusage_plugin = { id: PROVIDER_ID, probe, _resetState };
 })();

@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest"
 import {
   claimBannerText,
   creditIdForExpiry,
+  formatExpiryCountdown,
+  formatExpiryTime,
   isCodexResetClaimPlugin,
+  isResetClaimPlugin,
   outcomeFromConsume,
   parseAvailableCount,
+  resetKindTitle,
   resetsDetailContent,
 } from "@/lib/codex-reset-claim"
 
@@ -61,22 +65,67 @@ describe("resetsDetailContent", () => {
     expect(resetsDetailContent(2, [])).toEqual({ kind: "unknownExpiries", count: 2 })
     expect(resetsDetailContent(1, ["2026-07-12T00:00:00.000Z"]).kind).toBe("timeline")
   })
+
+  it("sorts structured items earliest first then by kind order and gives unique keys on ties", () => {
+    const content = resetsDetailContent(3, [], [
+      { expiresAt: "2026-07-12T00:00:00.000Z", kind: "weekly", claimId: "g2", usable: true },
+      { expiresAt: "2026-07-12T00:00:00.000Z", kind: "session", claimId: "g1", usable: true },
+      { expiresAt: "2026-07-12T00:00:00.000Z", kind: "session", claimId: "g1", usable: true },
+    ])
+    expect(content.kind).toBe("timeline")
+    if (content.kind === "timeline") {
+      expect(content.rows.map((r) => r.item?.kind)).toEqual(["session", "session", "weekly"])
+      expect(new Set(content.rows.map((r) => r.key)).size).toBe(3)
+    }
+  })
 })
 
-describe("isCodexResetClaimPlugin", () => {
-  it("allows only Codex instance ids", () => {
+describe("plugin claim eligibility", () => {
+  it("isCodexResetClaimPlugin allows only Codex instance ids", () => {
     expect(isCodexResetClaimPlugin("codex")).toBe(true)
     expect(isCodexResetClaimPlugin("codex:work")).toBe(true)
     expect(isCodexResetClaimPlugin("claude")).toBe(false)
     expect(isCodexResetClaimPlugin("claude:personal")).toBe(false)
     expect(isCodexResetClaimPlugin(undefined)).toBe(false)
   })
+
+  it("isResetClaimPlugin allows Codex, Claude, and Z.ai instances", () => {
+    expect(isResetClaimPlugin("codex")).toBe(true)
+    expect(isResetClaimPlugin("codex:work")).toBe(true)
+    expect(isResetClaimPlugin("claude")).toBe(true)
+    expect(isResetClaimPlugin("claude:personal")).toBe(true)
+    expect(isResetClaimPlugin("zai")).toBe(true)
+    expect(isResetClaimPlugin("zai:team")).toBe(true)
+    expect(isResetClaimPlugin("cursor")).toBe(false)
+    expect(isResetClaimPlugin(undefined)).toBe(false)
+  })
 })
 
-describe("claim helpers", () => {
-  it("parses available count and banner copy", () => {
+describe("formatting & banners (#1642, #1665)", () => {
+  it("formats countdown as Expiring at <=5m and months+days when >=30d", () => {
+    expect(formatExpiryCountdown(4 * 60 * 1000)).toBe("Expiring")
+    expect(formatExpiryCountdown(0)).toBe("Expiring")
+    expect(formatExpiryCountdown(65 * 24 * 60 * 60 * 1000)).toBe("2mo 5d")
+    expect(formatExpiryCountdown(3 * 24 * 60 * 60 * 1000 + 2 * 60 * 60 * 1000)).toBe("3d 2h")
+  })
+
+  it("keeps date and time without 'Use by' prefix even when expiring soon", () => {
+    const label = formatExpiryTime("2026-07-12T15:30:00.000Z")
+    expect(label).not.toMatch(/Use by/i)
+    expect(label).not.toBe("Expiring soon")
+    expect(label).not.toBe("Unknown")
+  })
+
+  it("maps reset kinds and extended outcomes", () => {
+    expect(resetKindTitle("session")).toBe("Session Reset")
+    expect(resetKindTitle("weekly")).toBe("Weekly Reset")
+    expect(resetKindTitle("fable")).toBe("Fable Reset")
+    expect(resetKindTitle("full")).toBe("Full Reset")
     expect(parseAvailableCount("3 available")).toBe(3)
     expect(claimBannerText("success")).toMatch(/claimed/i)
     expect(claimBannerText("nothing_to_reset")).toMatch(/doesn't need/i)
+    expect(claimBannerText("not_next_reset:weekly")).toContain("Weekly Reset")
+    expect(claimBannerText("not_permitted")).toMatch(/permission/i)
+    expect(claimBannerText("unconfirmed")).toMatch(/confirm/i)
   })
 })

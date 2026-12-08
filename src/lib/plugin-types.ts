@@ -18,6 +18,18 @@ export type ModelSpendBreakdown = {
 
 export type ExpiryStatusDot = "normal" | "warning" | "critical"
 
+export type ResetCreditKind = "session" | "weekly" | "fable" | "full"
+
+export type ResetCreditItem = {
+  expiresAt: string
+  kind?: ResetCreditKind | string
+  claimId?: string
+  grantType?: string
+  resetType?: string
+  usable?: boolean
+  confirmDetail?: string
+}
+
 export type MetricLine =
   | {
       type: "text"
@@ -28,8 +40,10 @@ export type MetricLine =
       modelBreakdown?: ModelSpendBreakdown[]
       statusDot?: ExpiryStatusDot
       expiryTooltip?: string
-      /** ISO-8601 expiry instants for Codex rate-limit reset credits (soonest first). */
+      /** ISO-8601 expiry instants for rate-limit reset credits (soonest first). */
       resetCreditExpiries?: string[]
+      /** Structured per-reset metadata for interactive reset claims (Codex, Claude, Z.ai). */
+      resetCreditItems?: ResetCreditItem[]
     }
   | {
       type: "progress"

@@ -1047,6 +1047,9 @@ fn codex_claim_reset_credit(
     expires_at_iso: String,
     redeem_request_id: String,
     plugin_id: Option<String>,
+    claim_id: Option<String>,
+    reset_type: Option<String>,
+    grant_type: Option<String>,
 ) -> Result<String, String> {
     let instance_id = plugin_id
         .as_deref()
@@ -1083,14 +1086,17 @@ fn codex_claim_reset_credit(
                 })
         });
 
-    if base_provider_id != "codex" {
-        return Err("reset credit claim is only supported for Codex".to_string());
+    if !matches!(base_provider_id.as_str(), "codex" | "claude" | "zai") {
+        return Err(format!(
+            "reset credit claim is not supported for {}",
+            base_provider_id
+        ));
     }
 
     let plugin = plugins
         .into_iter()
-        .find(|p| p.manifest.id == base_provider_id || p.manifest.id == "codex")
-        .ok_or_else(|| "codex plugin not loaded".to_string())?;
+        .find(|p| p.manifest.id == base_provider_id)
+        .ok_or_else(|| format!("{} plugin not loaded", base_provider_id))?;
 
     let credential = account
         .as_ref()
@@ -1109,10 +1115,19 @@ fn codex_claim_reset_credit(
         store_path: Some(provider_accounts::store_path(&app_data_dir)),
     };
 
-    let args = serde_json::json!({
+    let mut args = serde_json::json!({
         "expiresAtIso": expires_at_iso,
         "redeemRequestId": redeem_request_id,
     });
+    if let Some(id) = claim_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args["claimId"] = serde_json::Value::String(id.to_string());
+    }
+    if let Some(rt) = reset_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args["resetType"] = serde_json::Value::String(rt.to_string());
+    }
+    if let Some(gt) = grant_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args["grantType"] = serde_json::Value::String(gt.to_string());
+    }
     plugin_engine::runtime::run_plugin_action(
         &plugin,
         &app_data_dir,

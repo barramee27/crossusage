@@ -356,6 +356,7 @@ mod tests {
             status_dot: None,
             expiry_tooltip: None,
             reset_credit_expiries: None,
+            reset_credit_items: None,
             }],
             icon_url: String::new(),
         }
