@@ -498,8 +498,8 @@
     { bucketId: "gemini-5h", window: "5h", label: "Session", periodMs: QUOTA_PERIOD_MS },
     { bucketId: "gemini-weekly", window: "weekly", label: "Weekly", periodMs: QUOTA_WEEKLY_MS },
     { bucketId: "gemini-argon-wtu-weekly", window: "weekly", label: "Argon Weekly", periodMs: QUOTA_WEEKLY_MS },
-    { bucketId: "3p-5h", window: "5h", label: "Other 5h", periodMs: QUOTA_PERIOD_MS },
-    { bucketId: "3p-weekly", window: "weekly", label: "Other Weekly", periodMs: QUOTA_WEEKLY_MS },
+    { bucketId: "3p-5h", window: "5h", label: "Claude & GPT 5h", periodMs: QUOTA_PERIOD_MS },
+    { bucketId: "3p-weekly", window: "weekly", label: "Claude & GPT Weekly", periodMs: QUOTA_WEEKLY_MS },
   ]
 
   function parseResetTimeIgnoringEpoch(value) {

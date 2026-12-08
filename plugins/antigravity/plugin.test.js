@@ -663,8 +663,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Other 5h",
-      "Other Weekly",
+      "Claude & GPT 5h",
+      "Claude & GPT Weekly",
     ])
     expect(result.lines.map((line) => line.used)).toEqual([12, 2, 0, 0])
     expect(result.lines.map((line) => line.color)).toEqual(["#4285F4", "#4285F4", "#4285F4", "#4285F4"])
@@ -811,8 +811,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Other 5h",
-      "Other Weekly",
+      "Claude & GPT 5h",
+      "Claude & GPT Weekly",
     ])
   })
 
@@ -1968,8 +1968,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((l) => l.label)).toEqual([
       "Session",
       "Weekly",
-      "Other 5h",
-      "Other Weekly",
+      "Claude & GPT 5h",
+      "Claude & GPT Weekly",
     ])
   })
 
@@ -2035,7 +2035,7 @@ describe("antigravity plugin", () => {
       "Session",
       "Weekly",
       "Argon Weekly",
-      "Other 5h",
+      "Claude & GPT 5h",
     ])
     expect(result.lines.find((l) => l.label === "Session")).toMatchObject({
       used: 25,
@@ -2049,7 +2049,7 @@ describe("antigravity plugin", () => {
       used: 40,
       resetsAt: "2026-12-14T00:00:00Z",
     })
-    expect(result.lines.find((l) => l.label === "Other 5h").resetsAt).toBeUndefined()
+    expect(result.lines.find((l) => l.label === "Claude & GPT 5h").resetsAt).toBeUndefined()
   })
 
   it("falls back to Cloud Code quota summary when `agy usage --json` is not found", async () => {
@@ -2073,8 +2073,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((l) => l.label)).toEqual([
       "Session",
       "Weekly",
-      "Other 5h",
-      "Other Weekly",
+      "Claude & GPT 5h",
+      "Claude & GPT Weekly",
     ])
   })
 })

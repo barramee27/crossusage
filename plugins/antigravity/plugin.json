@@ -29,13 +29,13 @@
     },
     {
       "type": "progress",
-      "label": "Other 5h",
+      "label": "Claude & GPT 5h",
       "scope": "overview",
       "primaryOrder": 4
     },
     {
       "type": "progress",
-      "label": "Other Weekly",
+      "label": "Claude & GPT Weekly",
       "scope": "overview",
       "primaryOrder": 5,
       "period": "weekly"

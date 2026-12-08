@@ -312,10 +312,10 @@ describe("settings", () => {
       plugins,
     )
     expect(normalized.trayLines).toEqual({
-      antigravity: ["Session", "Other 5h"],
-      "antigravity-cli": ["Session", "Other 5h"],
-      "antigravity:work": ["Session", "Other 5h"],
-      "antigravity-ide": ["Session", "Other 5h"],
+      antigravity: ["Session", "Claude & GPT 5h"],
+      "antigravity-cli": ["Session", "Claude & GPT 5h"],
+      "antigravity:work": ["Session", "Claude & GPT 5h"],
+      "antigravity-ide": ["Session", "Claude & GPT 5h"],
     })
   })
 
@@ -333,7 +333,7 @@ describe("settings", () => {
     expect(migrated.order).toEqual(["claude", "antigravity"])
     expect(migrated.disabled).toEqual([])
     expect(migrated.trayLines).toEqual({
-      antigravity: ["Session", "Other 5h"],
+      antigravity: ["Session", "Claude & GPT 5h"],
     })
     expect(migrated.providerInstances).toEqual({
       "antigravity:work": { baseProviderId: "antigravity", label: "Work" },
