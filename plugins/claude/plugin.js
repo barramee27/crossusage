@@ -173,6 +173,7 @@
     rateLimitedUntilMs = 0
     lastUsageFetchMs = 0
     cachedLivePlan = null
+    cachedOrganizationUuid = null
     cachedLivePlanTokenKey = null
   }
 
@@ -709,26 +710,29 @@
 
   function lookupLivePlan(ctx, accessToken, oauth, force) {
     if (!force && cachedLivePlanTokenKey === accessToken) return cachedLivePlan
-    cachedLivePlanTokenKey = accessToken
-    cachedLivePlan = null
-    cachedOrganizationUuid = null
+    if (cachedLivePlanTokenKey !== accessToken) {
+      cachedLivePlanTokenKey = null
+      cachedLivePlan = null
+      cachedOrganizationUuid = null
+    }
     try {
       const resp = fetchProfile(ctx, accessToken)
       if (!resp || resp.status < 200 || resp.status >= 300) {
         ctx.host.log.warn("profile fetch failed: status=" + String(resp && resp.status))
-        return null
+        return cachedLivePlan
       }
       const profile = ctx.util.tryParseJson(resp.bodyText)
-      if (
-        profile &&
-        typeof profile === "object" &&
+      if (!profile || typeof profile !== "object") {
+        return cachedLivePlan
+      }
+      cachedOrganizationUuid =
         profile.organization &&
         typeof profile.organization.uuid === "string" &&
         profile.organization.uuid.trim()
-      ) {
-        cachedOrganizationUuid = profile.organization.uuid.trim()
-      }
+          ? profile.organization.uuid.trim()
+          : null
       cachedLivePlan = formatLivePlan(ctx, profile, oauth)
+      cachedLivePlanTokenKey = accessToken
     } catch (e) {
       ctx.host.log.warn("profile fetch failed: " + String(e))
     }

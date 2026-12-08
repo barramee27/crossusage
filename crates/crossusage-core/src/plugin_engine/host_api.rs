@@ -4150,10 +4150,11 @@ mod tests {
             "OLLAMA_SESSION_COOKIE",
             "OLLAMA_COOKIE",
             "GEMINI_COOKIE",
+            "OPENCODE_API_KEY",
         ] {
             assert!(
                 WHITELISTED_ENV_VARS.contains(&name),
-                "{name} must be whitelisted for Ollama/Gemini auth compatibility"
+                "{name} must be whitelisted for provider auth compatibility"
             );
         }
 
