@@ -792,4 +792,101 @@ describe("copilot plugin", () => {
       "token gho_bad_work",
     );
   });
+
+  it("falls back to provider-account token on GHE.com when gh:<host> returns non-auth error (404/429)", async () => {
+    const ctx = makePluginTestContext();
+    ctx.util.readProviderCredential = () => ({ accessToken: "ghu_pasted_enterprise" });
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "octocorp.ghe.com" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "OpenUsage-copilot") {
+        return JSON.stringify({ token: "ghu_cached_rate_limited", domain: "octocorp.ghe.com" });
+      }
+      if (service === "gh:octocorp.ghe.com") return "ghu_no_copilot";
+      return null;
+    });
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.headers.Authorization === "token ghu_cached_rate_limited") {
+        return { status: 429, bodyText: "" };
+      }
+      if (opts.headers.Authorization === "token ghu_no_copilot") {
+        return { status: 404, bodyText: "" };
+      }
+      return { status: 200, bodyText: JSON.stringify(makeUsageResponse()) };
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(3);
+    expect(ctx.host.http.request.mock.calls[2][0].headers.Authorization).toBe(
+      "token ghu_pasted_enterprise",
+    );
+    expect(ctx.host.keychain.deleteGenericPassword).not.toHaveBeenCalled();
+  });
+
+  it("falls back to provider-account token on GHE.com when gh:<host> throws a request error", async () => {
+    const ctx = makePluginTestContext();
+    ctx.util.readProviderCredential = () => ({ accessToken: "ghu_pasted_enterprise" });
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "octocorp.ghe.com" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "gh:octocorp.ghe.com") return "ghu_timeout_enterprise";
+      return null;
+    });
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.headers.Authorization === "token ghu_timeout_enterprise") {
+        throw new Error("ETIMEDOUT");
+      }
+      return { status: 200, bodyText: JSON.stringify(makeUsageResponse()) };
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+    expect(result.lines.find((l) => l.label === "Credits")).toBeTruthy();
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(2);
+    expect(ctx.host.http.request.mock.calls[1][0].headers.Authorization).toBe(
+      "token ghu_pasted_enterprise",
+    );
+  });
+
+  it("preserves non-auth failure when fallback provider token fails with 401", async () => {
+    const ctx = makePluginTestContext();
+    ctx.util.readProviderCredential = () => ({ accessToken: "gho_personal_github_com" });
+    ctx.host.env.get.mockImplementation((name) =>
+      name === "GH_HOST" ? "octocorp.ghe.com" : null,
+    );
+    ctx.host.keychain.readGenericPassword.mockImplementation((service) => {
+      if (service === "gh:octocorp.ghe.com") return "ghu_enterprise";
+      return null;
+    });
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.headers.Authorization === "token ghu_enterprise") {
+        return { status: 429, bodyText: "" };
+      }
+      return { status: 401, bodyText: "" };
+    });
+
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow(
+      "Usage request failed (HTTP 429). Try again later.",
+    );
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not clear cached keychain token when same token fails with non-auth error", async () => {
+    const ctx = makePluginTestContext();
+    ctx.util.readProviderCredential = () => ({ accessToken: "gho_same_token" });
+    setKeychainToken(ctx, "gho_same_token");
+    ctx.host.http.request.mockReturnValue({ status: 500, bodyText: "" });
+
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow(
+      "Usage request failed (HTTP 500). Try again later.",
+    );
+    expect(ctx.host.http.request).toHaveBeenCalledTimes(1);
+    expect(ctx.host.keychain.deleteGenericPassword).not.toHaveBeenCalled();
+  });
 });

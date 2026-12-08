@@ -483,8 +483,10 @@
     let token = null;
     let source = null;
     let resp = null;
+    let lastNonAuthFailure = null;
     let triedAny = false;
     const triedTokens = {};
+    const invalidTokens = {};
 
     for (let i = 0; i < loaders.length; i++) {
       const cred = loaders[i]();
@@ -501,7 +503,7 @@
 
       const attemptKey = credHost + "\0" + cred.token;
       if (triedTokens[attemptKey]) {
-        if (cred.source === "keychain") {
+        if (cred.source === "keychain" && invalidTokens[attemptKey]) {
           clearCachedToken(ctx);
         }
         continue;
@@ -518,23 +520,37 @@
           (isFallback ? "fallback usage request exception: " : "usage request exception: ") +
             String(e),
         );
-        throw "Usage request failed. Check your connection.";
+        lastNonAuthFailure = { kind: "network" };
+        continue;
       }
 
-      host = credHost;
-      token = cred.token;
-      source = cred.source;
-      resp = attemptResp;
-
-      if (resp.status !== 401 && resp.status !== 403) {
+      if (attemptResp.status >= 200 && attemptResp.status < 300) {
+        host = credHost;
+        token = cred.token;
+        source = cred.source;
+        resp = attemptResp;
         break;
       }
 
-      if (source === "keychain") {
-        ctx.host.log.info("cached token invalid, trying fallback sources");
-        clearCachedToken(ctx);
+      if (attemptResp.status === 401 || attemptResp.status === 403) {
+        invalidTokens[attemptKey] = true;
+        if (cred.source === "keychain") {
+          ctx.host.log.info("cached token invalid, trying fallback sources");
+          clearCachedToken(ctx);
+        } else {
+          ctx.host.log.info(
+            "token from " + cred.source + " invalid, trying fallback sources",
+          );
+        }
       } else {
-        ctx.host.log.info("token from " + source + " invalid, trying fallback sources");
+        lastNonAuthFailure = { kind: "http", status: attemptResp.status };
+        ctx.host.log.warn(
+          "token from " +
+            cred.source +
+            " failed (HTTP " +
+            String(attemptResp.status) +
+            "), trying fallback sources",
+        );
       }
     }
 
@@ -542,17 +558,21 @@
       throw "Not logged in. Run `gh auth login` first.";
     }
 
-    if (resp.status === 401 || resp.status === 403) {
+    if (!resp) {
+      if (lastNonAuthFailure) {
+        if (lastNonAuthFailure.kind === "network") {
+          throw "Usage request failed. Check your connection.";
+        }
+        ctx.host.log.error(
+          "usage returned error: status=" + lastNonAuthFailure.status,
+        );
+        throw (
+          "Usage request failed (HTTP " +
+          String(lastNonAuthFailure.status) +
+          "). Try again later."
+        );
+      }
       throw "Token invalid. Run `gh auth login` to re-authenticate.";
-    }
-
-    if (resp.status < 200 || resp.status >= 300) {
-      ctx.host.log.error("usage returned error: status=" + resp.status);
-      throw (
-        "Usage request failed (HTTP " +
-        String(resp.status) +
-        "). Try again later."
-      );
     }
 
     if (source === "gh-cli") {
