@@ -16,6 +16,8 @@
     { "type": "text", "label": "Today", "scope": "overview" },
     { "type": "text", "label": "This Week", "scope": "overview" },
     { "type": "text", "label": "This Month", "scope": "overview" },
-    { "type": "progress", "label": "Key Limit", "scope": "detail" }
+    { "type": "progress", "label": "Key Limit", "scope": "detail" },
+    { "type": "progress", "label": "Budget", "scope": "detail" },
+    { "type": "progress", "label": "Free Requests", "scope": "detail" }
   ]
 }

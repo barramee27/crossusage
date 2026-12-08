@@ -47,6 +47,7 @@ import {
   loadUsageAlertSound,
   loadUsageAlertThreshold,
   migrateLegacyTraySettings,
+  migrateAntigravityProviders,
   migrateWindsurfToDevin,
   loadThemeMode,
   loadReduceAnimations,
@@ -311,10 +312,74 @@ describe("settings", () => {
       plugins,
     )
     expect(normalized.trayLines).toEqual({
-      antigravity: ["Session", "Session — Claude and GPT Models"],
-      "antigravity-cli": ["Session", "Session — Claude and GPT Models"],
-      "antigravity:work": ["Session", "Session — Claude and GPT Models"],
-      "antigravity-ide": ["Gemini Pro", "Claude"],
+      antigravity: ["Session", "Claude & GPT 5h"],
+      "antigravity-cli": ["Session", "Claude & GPT 5h"],
+      "antigravity:work": ["Session", "Claude & GPT 5h"],
+      "antigravity-ide": ["Session", "Claude & GPT 5h"],
+    })
+  })
+
+  it("consolidates legacy antigravity-cli and antigravity-ide settings into antigravity", () => {
+    const migrated = migrateAntigravityProviders({
+      order: ["claude", "antigravity-cli", "antigravity-ide"],
+      disabled: ["antigravity-ide"],
+      trayLines: {
+        "antigravity-cli": ["Gemini 3 Pro", "Claude"],
+      },
+      providerInstances: {
+        "antigravity-cli:work": { baseProviderId: "antigravity-cli", label: "Work" },
+      },
+    })
+    expect(migrated.order).toEqual(["claude", "antigravity"])
+    expect(migrated.disabled).toEqual([])
+    expect(migrated.trayLines).toEqual({
+      antigravity: ["Session", "Claude & GPT 5h"],
+    })
+    expect(migrated.providerInstances).toEqual({
+      "antigravity:work": { baseProviderId: "antigravity", label: "Work" },
+    })
+  })
+
+  it("keeps enabled legacy Antigravity instance settings and merges colliding tray lines", () => {
+    const migratedDisabledFirst = migrateAntigravityProviders({
+      order: ["claude", "antigravity-ide:work", "antigravity-cli:work"],
+      disabled: ["antigravity-ide:work"],
+      trayLines: {
+        "antigravity-ide:work": ["Gemini Pro"],
+        "antigravity-cli:work": ["Claude"],
+      },
+      providerInstances: {
+        "antigravity-ide:work": { baseProviderId: "antigravity-ide", label: "Work IDE" },
+        "antigravity-cli:work": { baseProviderId: "antigravity-cli", label: "Work CLI" },
+      },
+    })
+    expect(migratedDisabledFirst.order).toEqual(["claude", "antigravity:work"])
+    expect(migratedDisabledFirst.disabled).toEqual([])
+    expect(migratedDisabledFirst.trayLines).toEqual({
+      "antigravity:work": ["Claude & GPT 5h"],
+    })
+    expect(migratedDisabledFirst.providerInstances).toEqual({
+      "antigravity:work": { baseProviderId: "antigravity", label: "Work CLI" },
+    })
+
+    const migratedBothEnabled = migrateAntigravityProviders({
+      order: ["antigravity-ide:work", "antigravity-cli:work"],
+      disabled: [],
+      trayLines: {
+        "antigravity-ide:work": ["Gemini Pro"],
+        "antigravity-cli:work": ["Claude"],
+      },
+      providerInstances: {
+        "antigravity-ide:work": { baseProviderId: "antigravity-ide", label: "" },
+        "antigravity-cli:work": { baseProviderId: "antigravity-cli", label: "Work" },
+      },
+    })
+    expect(migratedBothEnabled.disabled).toEqual([])
+    expect(migratedBothEnabled.trayLines).toEqual({
+      "antigravity:work": ["Session", "Claude & GPT 5h"],
+    })
+    expect(migratedBothEnabled.providerInstances).toEqual({
+      "antigravity:work": { baseProviderId: "antigravity", label: "Work" },
     })
   })
 
@@ -343,9 +408,9 @@ describe("settings", () => {
       plugins,
     )
     expect(normalized.trayLines).toEqual({
-      cursor: ["Cursor Models", "Other Models", "Total usage"],
+      cursor: ["Build Models", "Other Models", "Total usage"],
       "cursor-nightly": ["Other Models"],
-      "cursor:work": ["Cursor Models"],
+      "cursor:work": ["Build Models"],
       "cursor-nightly:dev": ["Other Models", "Credits"],
       claude: ["Auto usage"],
     })

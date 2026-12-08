@@ -562,6 +562,14 @@
     }
   }
 
+  function formatCapDollars(cents) {
+    const dollars = Math.round(cents) / 100
+    if (Math.abs(dollars - Math.round(dollars)) < 1e-9) {
+      return "$" + String(Math.round(dollars))
+    }
+    return "$" + dollars.toFixed(2)
+  }
+
   function probe(ctx) {
     const usageResult = queryGrokLogs(ctx)
     const authResult = tryLoadAuth(ctx)
@@ -622,7 +630,7 @@
     }
     lines.push(ctx.line.badge({
       label: "Pay as you go",
-      text: credits.onDemandCapUnits > 0 ? String(credits.onDemandCapUnits) + " cap" : "Disabled",
+      text: credits.onDemandCapUnits > 0 ? formatCapDollars(credits.onDemandCapUnits) + " cap" : "Disabled",
       color: credits.onDemandCapUnits > 0 ? "#22c55e" : "#a3a3a3",
     }))
     appendSpendLines(lines, ctx, usageResult)

@@ -15,6 +15,10 @@
     { "type": "progress", "label": "Weekly", "scope": "overview", "primaryOrder": 2 },
     { "type": "progress", "label": "Monthly", "scope": "overview", "primaryOrder": 3 },
     { "type": "text", "label": "Purchased Credits", "scope": "detail" },
+    { "type": "text", "label": "Today", "scope": "detail" },
+    { "type": "text", "label": "Yesterday", "scope": "detail" },
+    { "type": "text", "label": "Last 30 Days", "scope": "detail" },
+    { "type": "text", "label": "Requests", "scope": "detail" },
     { "type": "text", "label": "Source", "scope": "detail" }
   ]
 }

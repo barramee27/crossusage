@@ -676,5 +676,171 @@ describe("zai plugin", () => {
     expect(session.used).toBe(42)
     expect(session.resetsAt).toBe(new Date(1738368000000).toISOString())
   })
+
+  it("treats success:false with code 401 inside HTTP 200 as invalid API key (#1543)", async () => {
+    const ctx = makeCtx()
+    mockEnvWithKey(ctx, "expired-key")
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url.includes("subscription")) return { status: 200, bodyText: "{}" }
+      return {
+        status: 200,
+        bodyText: JSON.stringify({ code: 401, msg: "token expired or incorrect", success: false }),
+      }
+    })
+
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("API key invalid. Check your Z.ai API key.")
+  })
+
+  it("surfaces missing GLM Coding Plan notice when quota reports no coding plan (#1451)", async () => {
+    const ctx = makeCtx()
+    mockEnvWithKey(ctx, "no-plan-key")
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url.includes("subscription")) return { status: 200, bodyText: "{}" }
+      return {
+        status: 200,
+        bodyText: JSON.stringify({
+          code: 500,
+          msg: "当前用户不存在coding plan",
+          success: false,
+        }),
+      }
+    })
+
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow(
+      "No active GLM Coding Plan. Subscribe at z.ai/subscribe to see usage."
+    )
+  })
+
+  it("renders unexpired Rate Limit Resets parsed as UTC+8 earliest-first and caches hourly (#1576)", async () => {
+    const ctx = makeCtx()
+    ctx.nowIso = "2026-12-07T10:00:00.000Z" // 18:00:00 UTC+8
+    mockEnvWithKey(ctx, "test-key")
+    let resetCalls = 0
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url.includes("subscription")) {
+        return { status: 200, bodyText: JSON.stringify(SUBSCRIPTION_RESPONSE) }
+      }
+      if (opts.url.includes("customer-package-reset/list")) {
+        resetCalls += 1
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            success: true,
+            data: {
+              fiveHourResets: [
+                {
+                  recordId: 10,
+                  available: true,
+                  expireTime: "2026-12-07 17:00:00", // 09:00 UTC -> expired
+                  grantType: "MONTHLY",
+                },
+                {
+                  recordId: 11,
+                  available: true,
+                  expireTime: "2026-12-08 02:00:00", // 2026-12-07T18:00:00Z
+                  grantType: "MONTHLY",
+                },
+                {
+                  recordId: 12,
+                  available: false,
+                  expireTime: "2026-12-09 00:00:00",
+                  grantType: "MONTHLY",
+                },
+              ],
+              weekResets: [
+                {
+                  recordId: 20,
+                  available: true,
+                  expireTime: "2026-12-07 20:00:00", // 2026-12-07T12:00:00Z (earliest)
+                  grantType: "BONUS",
+                },
+              ],
+            },
+          }),
+        }
+      }
+      return { status: 200, bodyText: JSON.stringify(QUOTA_RESPONSE) }
+    })
+
+    const plugin = await loadPlugin()
+    const first = plugin.probe(ctx)
+    expect(resetCalls).toBe(1)
+    const resetsLine = first.lines.find((l) => l.label === "Rate Limit Resets")
+    expect(resetsLine).toMatchObject({
+      type: "text",
+      value: "2 available",
+      subtitle: "1 Session · 1 Weekly",
+      resetCreditExpiries: [
+        "2026-12-07T12:00:00.000Z",
+        "2026-12-07T18:00:00.000Z",
+      ],
+    })
+
+    // 15 minutes later -> uses hourly cache without hitting endpoint again
+    ctx.nowIso = "2026-12-07T10:15:00.000Z"
+    const second = plugin.probe(ctx)
+    expect(resetCalls).toBe(1)
+    expect(second.lines.find((l) => l.label === "Rate Limit Resets")?.value).toBe("2 available")
+
+    // After earliest reset expires (still inside 1h cache) -> prunes locally to 1 available
+    ctx.nowIso = "2026-12-07T12:30:00.000Z"
+    const third = plugin.probe(ctx)
+    expect(resetCalls).toBe(2) // >1h elapsed, refetched and filtered to 1
+    expect(third.lines.find((l) => l.label === "Rate Limit Resets")).toMatchObject({
+      value: "1 available",
+      subtitle: "1 Session",
+    })
+  })
+
+  it("does not cache failed reset list responses for an hour", async () => {
+    const ctx = makeCtx()
+    ctx.nowIso = "2026-12-07T10:00:00.000Z"
+    mockEnvWithKey(ctx, "test-key")
+    let resetCalls = 0
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url.includes("subscription")) {
+        return { status: 200, bodyText: JSON.stringify(SUBSCRIPTION_RESPONSE) }
+      }
+      if (opts.url.includes("customer-package-reset/list")) {
+        resetCalls += 1
+        if (resetCalls === 1) {
+          return { status: 503, bodyText: "unavailable" }
+        }
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            success: true,
+            data: {
+              fiveHourResets: [
+                {
+                  recordId: 11,
+                  available: true,
+                  expireTime: "2026-12-08 02:00:00",
+                  grantType: "MONTHLY",
+                },
+              ],
+            },
+          }),
+        }
+      }
+      return { status: 200, bodyText: JSON.stringify(QUOTA_RESPONSE) }
+    })
+
+    const plugin = await loadPlugin()
+    const first = plugin.probe(ctx)
+    expect(resetCalls).toBe(1)
+    expect(first.lines.find((l) => l.label === "Rate Limit Resets")).toBeUndefined()
+
+    // 5 minutes later -> retries instead of serving cached failure
+    ctx.nowIso = "2026-12-07T10:05:00.000Z"
+    const second = plugin.probe(ctx)
+    expect(resetCalls).toBe(2)
+    expect(second.lines.find((l) => l.label === "Rate Limit Resets")).toMatchObject({
+      value: "1 available",
+      subtitle: "1 Session",
+    })
+  })
 })
 

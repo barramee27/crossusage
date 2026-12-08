@@ -312,7 +312,20 @@ describe("grok plugin", () => {
     const result = plugin.probe(ctx)
     const line = result.lines.find((l) => l.label === "Pay as you go")
 
-    expect(line.text).toBe("2500 cap")
+    expect(line.text).toBe("$25 cap")
+    expect(line.color).toBe("#22c55e")
+  })
+
+  it("formats fractional pay as you go caps in dollars (#1657)", async () => {
+    const ctx = makeCtx()
+    writeAuth(ctx)
+    mockGrokApi(ctx, billingData({ onDemandCap: { val: "2550" } }))
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    const line = result.lines.find((l) => l.label === "Pay as you go")
+
+    expect(line.text).toBe("$25.50 cap")
     expect(line.color).toBe("#22c55e")
   })
 

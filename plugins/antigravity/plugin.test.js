@@ -663,8 +663,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Claude & GPT 5h",
+      "Claude & GPT Weekly",
     ])
     expect(result.lines.map((line) => line.used)).toEqual([12, 2, 0, 0])
     expect(result.lines.map((line) => line.color)).toEqual(["#4285F4", "#4285F4", "#4285F4", "#4285F4"])
@@ -811,8 +811,8 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((line) => line.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Claude & GPT 5h",
+      "Claude & GPT Weekly",
     ])
   })
 
@@ -1968,8 +1968,113 @@ describe("antigravity plugin", () => {
     expect(result.lines.map((l) => l.label)).toEqual([
       "Session",
       "Weekly",
-      "Session — Claude and GPT Models",
-      "Weekly — Claude and GPT Models",
+      "Claude & GPT 5h",
+      "Claude & GPT Weekly",
+    ])
+  })
+
+  it("uses official `agy usage --json` output with Argon Weekly and ignores epoch resets (#1767, #1778)", async () => {
+    const ctx = makeCtx()
+    ctx.host.ls.discover.mockReturnValue(null)
+    ctx.host.agy = {
+      usage: vi.fn().mockReturnValue({
+        status: "ok",
+        data: {
+          status: "SUCCESS",
+          command: {
+            name: "usage",
+            data: {
+              groups: [
+                {
+                  buckets: [
+                    {
+                      id: "gemini-5h",
+                      window: "5h",
+                      remaining_fraction: 0.75,
+                      reset_time: "2026-12-08T05:00:00Z",
+                    },
+                    {
+                      id: "gemini-weekly",
+                      window: "weekly",
+                      remaining_fraction: 0.899069,
+                      reset_time: "2026-12-13T01:11:44Z",
+                    },
+                    {
+                      id: "gemini-argon-wtu-weekly",
+                      window: "weekly",
+                      remaining_fraction: 0.6,
+                      reset_time: "2026-12-14T00:00:00Z",
+                    },
+                    {
+                      id: "3p-5h",
+                      window: "5h",
+                      remaining_fraction: 1,
+                      reset_time: "1970-01-01T00:00:00Z",
+                    },
+                    {
+                      id: "3p-weekly",
+                      window: "weekly",
+                      disabled: true,
+                      remaining_fraction: 0.1,
+                      reset_time: "2026-12-14T00:00:00Z",
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      }),
+    }
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(ctx.host.agy.usage).toHaveBeenCalledTimes(1)
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+    expect(result.lines.map((l) => l.label)).toEqual([
+      "Session",
+      "Weekly",
+      "Argon Weekly",
+      "Claude & GPT 5h",
+    ])
+    expect(result.lines.find((l) => l.label === "Session")).toMatchObject({
+      used: 25,
+      resetsAt: "2026-12-08T05:00:00Z",
+    })
+    expect(result.lines.find((l) => l.label === "Weekly")).toMatchObject({
+      used: 10,
+      resetsAt: "2026-12-13T01:11:44Z",
+    })
+    expect(result.lines.find((l) => l.label === "Argon Weekly")).toMatchObject({
+      used: 40,
+      resetsAt: "2026-12-14T00:00:00Z",
+    })
+    expect(result.lines.find((l) => l.label === "Claude & GPT 5h").resetsAt).toBeUndefined()
+  })
+
+  it("falls back to Cloud Code quota summary when `agy usage --json` is not found", async () => {
+    const ctx = makeCtx()
+    const futureExpiry = Math.floor(Date.now() / 1000) + 3600
+    setupSqliteMock(ctx, makeOAuthSentinelB64(ctx, { accessToken: "ya29.summary-token", expirySeconds: futureExpiry }))
+    ctx.host.ls.discover.mockReturnValue(null)
+    ctx.host.agy = {
+      usage: vi.fn().mockReturnValue({ status: "not_found" }),
+    }
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (String(opts.url).includes("retrieveUserQuotaSummary")) {
+        return { status: 200, bodyText: JSON.stringify(makeQuotaSummaryResponse()) }
+      }
+      return { status: 500, bodyText: "" }
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(ctx.host.agy.usage).toHaveBeenCalledTimes(1)
+    expect(result.lines.map((l) => l.label)).toEqual([
+      "Session",
+      "Weekly",
+      "Claude & GPT 5h",
+      "Claude & GPT Weekly",
     ])
   })
 })

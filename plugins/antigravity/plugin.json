@@ -22,15 +22,22 @@
     },
     {
       "type": "progress",
-      "label": "Session — Claude and GPT Models",
+      "label": "Argon Weekly",
       "scope": "overview",
-      "primaryOrder": 3
+      "primaryOrder": 3,
+      "period": "weekly"
     },
     {
       "type": "progress",
-      "label": "Weekly — Claude and GPT Models",
+      "label": "Claude & GPT 5h",
       "scope": "overview",
-      "primaryOrder": 4,
+      "primaryOrder": 4
+    },
+    {
+      "type": "progress",
+      "label": "Claude & GPT Weekly",
+      "scope": "overview",
+      "primaryOrder": 5,
       "period": "weekly"
     },
     { "type": "text", "label": "Today", "scope": "detail" },

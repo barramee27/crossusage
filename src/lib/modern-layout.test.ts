@@ -180,17 +180,16 @@ describe("classic ↔ modern dashboard sync", () => {
 
     expect(layout.placedMetricIds).toEqual([
       metricId("antigravity", "Session"),
-      metricId("antigravity-cli", "Session — Claude and GPT Models"),
+      metricId("antigravity", "Claude & GPT 5h"),
       metricId("antigravity:work", "Session"),
-      metricId("antigravity-ide", "Gemini Pro"),
     ])
     expect(layout.metricOrderByProvider.antigravity).toEqual([
       metricId("antigravity", "Session"),
-      metricId("antigravity", "Session — Claude and GPT Models"),
+      metricId("antigravity", "Claude & GPT 5h"),
     ])
     expect(layout.pinnedMetricIds).toEqual([
-      metricId("antigravity-cli", "Session"),
-      metricId("antigravity-cli", "Session — Claude and GPT Models"),
+      metricId("antigravity", "Session"),
+      metricId("antigravity", "Claude & GPT 5h"),
     ])
   })
 
@@ -214,9 +213,9 @@ describe("classic ↔ modern dashboard sync", () => {
     })
 
     expect(layout.placedMetricIds).toEqual([
-      metricId("cursor", "Cursor Models"),
+      metricId("cursor", "Build Models"),
       metricId("cursor-nightly", "Other Models"),
-      metricId("cursor:work", "Cursor Models"),
+      metricId("cursor:work", "Build Models"),
       metricId("cursor-nightly:dev", "Other Models"),
       metricId("claude", "Auto usage"),
     ])
@@ -224,7 +223,7 @@ describe("classic ↔ modern dashboard sync", () => {
       metricId("cursor", "Other Models"),
     ])
     expect(layout.pinnedMetricIds).toEqual([
-      metricId("cursor", "Cursor Models"),
+      metricId("cursor", "Build Models"),
       metricId("cursor-nightly", "Other Models"),
     ])
   })

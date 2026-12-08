@@ -246,4 +246,111 @@ describe("ollama plugin", () => {
     const plugin = await loadPlugin()
     expect(() => plugin.probe(ctx)).toThrow("Ollama session expired")
   })
+
+  it("accepts free-plan accounts with zero allowance and reads plan + 30d usage (#1689, #1520)", async () => {
+    const ctx = makeCtx()
+    ctx.nowIso = "2026-10-30T15:30:00.000Z"
+    mockEnv(ctx, { OLLAMA_API_KEY: "free-key" })
+    ctx.host.http.request.mockImplementation((opts) => {
+      if (opts.url.includes("/api/balance")) {
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            included: {
+              balance_usd: 0,
+              allowance_usd: 0,
+              period: { from: "2026-10-14T00:00:00Z", until: "2026-11-14T00:00:00Z" },
+            },
+            purchased: { balance_usd: 0 },
+          }),
+        }
+      }
+      if (opts.url.includes("/api/me")) {
+        return {
+          status: 200,
+          bodyText: JSON.stringify({ ID: "u1", Email: "free@example.com", Plan: "free" }),
+        }
+      }
+      if (opts.url.includes("/api/usage")) {
+        return {
+          status: 200,
+          bodyText: JSON.stringify({
+            range: "30d",
+            granularity: "day",
+            group_by: "model",
+            buckets: [
+              {
+                from: "2026-10-29T00:00:00Z",
+                until: "2026-10-30T00:00:00Z",
+                request_count: 3,
+                usage_usd: 0.45,
+                input_tokens: 1000,
+                output_tokens: 500,
+                groups: [
+                  {
+                    model: "qwen3:32b",
+                    request_count: 3,
+                    usage_usd: 0.45,
+                    input_tokens: 1000,
+                    output_tokens: 500,
+                  },
+                ],
+              },
+              {
+                from: "2026-10-30T00:00:00Z",
+                until: "2026-10-30T15:30:00Z",
+                request_count: 2,
+                usage_usd: 0.15,
+                input_tokens: 400,
+                output_tokens: 100,
+                groups: [
+                  {
+                    model: "llama3.3:70b",
+                    request_count: 2,
+                    usage_usd: 0.15,
+                    input_tokens: 400,
+                    output_tokens: 100,
+                  },
+                ],
+              },
+            ],
+          }),
+        }
+      }
+      return { status: 404, bodyText: "" }
+    })
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+    expect(result.plan).toBe("Free")
+    expect(result.lines.find((l) => l.label === "Monthly")).toBeUndefined()
+    expect(result.lines.find((l) => l.label === "Purchased Credits")).toMatchObject({
+      value: "$0.00 remaining",
+    })
+    expect(result.lines.find((l) => l.label === "Today")).toMatchObject({
+      value: "$0.15 · 500 tokens",
+      modelBreakdown: [{ model: "llama3.3:70b", tokens: 500, costUsd: 0.15, percent: 100 }],
+    })
+    expect(result.lines.find((l) => l.label === "Yesterday")).toMatchObject({
+      value: "$0.45 · 1.5K tokens",
+    })
+    expect(result.lines.find((l) => l.label === "Last 30 Days")).toMatchObject({
+      value: "$0.60 · 2K tokens",
+    })
+    expect(result.lines.find((l) => l.label === "Requests")).toMatchObject({
+      value: "5 in 30 days",
+    })
+  })
+
+  it("still rejects balance bodies without an included object (#1689)", async () => {
+    const ctx = makeCtx()
+    mockEnv(ctx, { OLLAMA_API_KEY: "api-key" })
+    ctx.host.http.request.mockReturnValue({
+      status: 200,
+      bodyText: JSON.stringify({ purchased: { balance_usd: 0 } }),
+    })
+
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow("Ollama auth missing")
+  })
 })

@@ -734,6 +734,7 @@ pub(crate) fn inject_host_api_with_deadline<'js>(
     inject_grok_logs(ctx, &host, deadline)?;
     inject_cursor_usage_export(ctx, &host, account, deadline)?;
     inject_fireworks(ctx, &host, base_plugin_id)?;
+    inject_agy(ctx, &host, base_plugin_id)?;
 
     probe_ctx.set("host", host)?;
     globals.set("__openusage_ctx", probe_ctx)?;
@@ -2871,6 +2872,250 @@ pub fn patch_fireworks_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> 
     )
 }
 
+const AGY_VERSION_TIMEOUT_SECS: u64 = 3;
+const AGY_USAGE_TIMEOUT_SECS: u64 = 15;
+const AGY_USAGE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn is_windows_batch_script(program: &str) -> bool {
+    let lower = program.to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
+fn agy_command_spec(program: &str, args: &[&str], is_windows: bool) -> (String, Vec<String>) {
+    if is_windows && is_windows_batch_script(program) {
+        let mut cmd_args = Vec::with_capacity(args.len() + 3);
+        cmd_args.push("/D".to_string());
+        cmd_args.push("/C".to_string());
+        cmd_args.push(program.to_string());
+        cmd_args.extend(args.iter().map(|arg| (*arg).to_string()));
+        ("cmd.exe".to_string(), cmd_args)
+    } else {
+        (
+            program.to_string(),
+            args.iter().map(|arg| (*arg).to_string()).collect(),
+        )
+    }
+}
+
+fn build_agy_command(program: &str, args: &[&str]) -> Command {
+    let (exe, cmd_args) = agy_command_spec(program, args, cfg!(target_os = "windows"));
+    let mut cmd = Command::new(exe);
+    cmd.args(cmd_args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn run_command_status_with_timeout(
+    command: &mut Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::ExitStatus, &'static str> {
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return Err("spawn_failed"),
+    };
+
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("timed_out");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(
+                    FIRECTL_POLL_INTERVAL_MS,
+                ));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("wait_failed");
+            }
+        }
+    }
+}
+
+fn agy_runner_candidates() -> Vec<String> {
+    let mut candidates = vec!["agy".to_string()];
+    #[cfg(not(target_os = "windows"))]
+    {
+        candidates.push("/opt/homebrew/bin/agy".to_string());
+        candidates.push("/usr/local/bin/agy".to_string());
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local/bin/agy").to_string_lossy().to_string());
+            candidates.push(home.join(".antigravity/bin/agy").to_string_lossy().to_string());
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        candidates.push("agy.exe".to_string());
+        candidates.push("agy.cmd".to_string());
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local_app_data);
+            candidates.push(
+                base.join("Programs")
+                    .join("Antigravity")
+                    .join("bin")
+                    .join("agy.cmd")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+            candidates.push(
+                base.join("Programs")
+                    .join("Antigravity")
+                    .join("bin")
+                    .join("agy.exe")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+    }
+    candidates
+}
+
+fn resolve_agy_runner_from(candidates: &[String], timeout: std::time::Duration) -> Option<String> {
+    for candidate in candidates {
+        let candidate_path = Path::new(candidate);
+        if candidate_path.is_absolute() && !candidate_path.is_file() {
+            continue;
+        }
+        let mut cmd = build_agy_command(candidate, &["--version"]);
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match run_command_status_with_timeout(&mut cmd, timeout) {
+            Ok(status) if status.success() => return Some(candidate.clone()),
+            Err("timed_out") => {
+                log::warn!(
+                    "[plugin:antigravity] agy --version timed out after {}ms for candidate {}",
+                    timeout.as_millis(),
+                    candidate
+                );
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn resolve_agy_runner() -> Option<String> {
+    resolve_agy_runner_from(
+        &agy_runner_candidates(),
+        std::time::Duration::from_secs(AGY_VERSION_TIMEOUT_SECS),
+    )
+}
+
+fn classify_agy_usage_error(stderr: &str) -> &'static str {
+    let lower = stderr.to_lowercase();
+    if lower.contains("unexpected argument \"usage\"")
+        || lower.contains("unknown command \"usage\"")
+        || lower.contains("unrecognized subcommand")
+    {
+        "unsupported"
+    } else if lower.contains("please sign in to view account usage")
+        || lower.contains("not logged in")
+        || lower.contains("sign in")
+    {
+        "not_signed_in"
+    } else {
+        "runner_failed"
+    }
+}
+
+fn run_agy_usage(plugin_id: &str) -> serde_json::Value {
+    if plugin_id != "antigravity" {
+        return serde_json::json!({ "status": "runner_failed" });
+    }
+    let Some(program) = resolve_agy_runner() else {
+        return serde_json::json!({ "status": "not_found" });
+    };
+
+    let mut command = build_agy_command(&program, &["usage", "--json"]);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    match run_fireworks_billing_export_timeout(
+        &mut command,
+        plugin_id,
+        std::time::Duration::from_secs(AGY_USAGE_TIMEOUT_SECS),
+    ) {
+        Ok(output) if output.status.success() => {
+            if output.stdout.len() > AGY_USAGE_MAX_BYTES {
+                log::warn!("[plugin:{}] agy usage output exceeded 4 MiB cap", plugin_id);
+                return serde_json::json!({ "status": "runner_failed" });
+            }
+            match serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+                Ok(data) => serde_json::json!({ "status": "ok", "data": data }),
+                Err(err) => {
+                    log::warn!("[plugin:{}] agy usage returned invalid JSON: {}", plugin_id, err);
+                    serde_json::json!({ "status": "runner_failed" })
+                }
+            }
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let status = classify_agy_usage_error(&stderr);
+            log::info!(
+                "[plugin:{}] agy usage --json exited non-zero (status={}): {}",
+                plugin_id,
+                status,
+                redact_log_message(stderr.lines().next().unwrap_or("").trim())
+            );
+            serde_json::json!({ "status": status })
+        }
+        Err(status) => serde_json::json!({ "status": status }),
+    }
+}
+
+fn inject_agy<'js>(
+    ctx: &Ctx<'js>,
+    host: &Object<'js>,
+    plugin_id: &str,
+) -> rquickjs::Result<()> {
+    let agy_obj = Object::new(ctx.clone())?;
+    let pid = plugin_id.to_string();
+
+    agy_obj.set(
+        "_usageRaw",
+        Function::new(ctx.clone(), move |_ctx_inner: Ctx<'_>| -> rquickjs::Result<String> {
+            Ok(run_agy_usage(&pid).to_string())
+        })?,
+    )?;
+
+    host.set("agy", agy_obj)?;
+    Ok(())
+}
+
+pub fn patch_agy_wrapper(ctx: &rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
+    ctx.eval::<(), _>(
+        r#"
+        (function() {
+            var rawFn = __openusage_ctx.host.agy._usageRaw;
+            __openusage_ctx.host.agy.usage = function() {
+                var result = rawFn();
+                try {
+                    var parsed = JSON.parse(result);
+                    if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
+                        return parsed;
+                    }
+                } catch (e) {}
+                return { status: "runner_failed" };
+            };
+        })();
+        "#
+        .as_bytes(),
+    )
+}
+
 fn inject_keychain<'js>(
     ctx: &Ctx<'js>,
     host: &Object<'js>,
@@ -4523,6 +4768,103 @@ mod tests {
         assert!(
             redacted.contains("claude_max"),
             "organization_type should stay visible, got: {redacted}"
+        );
+    }
+
+    #[test]
+    fn redact_body_redacts_ollama_account_email_and_openrouter_keys() {
+        let ollama = r#"{"ID":"u1","Email":"free@example.com","Name":"free","Plan":"free"}"#;
+        let redacted_ollama = redact_body(ollama);
+        assert!(
+            !redacted_ollama.contains("free@example.com"),
+            "Ollama Email should be redacted, got: {redacted_ollama}"
+        );
+
+        let openrouter = r#"{"data":[{"name":"Production Key","label":"sk-or-v1-1234567890abcdef","usage_daily":1.5}]}"#;
+        let redacted_or = redact_body(openrouter);
+        assert!(
+            !redacted_or.contains("Production Key"),
+            "OpenRouter key name should be redacted, got: {redacted_or}"
+        );
+        assert!(
+            !redacted_or.contains("sk-or-v1-1234567890abcdef"),
+            "OpenRouter key prefix should be redacted, got: {redacted_or}"
+        );
+    }
+
+    #[test]
+    fn classify_agy_usage_error_maps_known_stderr_patterns() {
+        assert_eq!(
+            classify_agy_usage_error("error: unexpected argument \"usage\" found"),
+            "unsupported"
+        );
+        assert_eq!(
+            classify_agy_usage_error("Please sign in to view account usage."),
+            "not_signed_in"
+        );
+        assert_eq!(
+            classify_agy_usage_error("network timeout"),
+            "runner_failed"
+        );
+    }
+
+    #[test]
+    fn agy_command_spec_wraps_windows_batch_shims_with_cmd() {
+        let (exe, args) = agy_command_spec(
+            r"C:\Users\me\AppData\Local\Programs\Antigravity\bin\agy.cmd",
+            &["usage", "--json"],
+            true,
+        );
+        assert_eq!(exe, "cmd.exe");
+        assert_eq!(
+            args,
+            vec![
+                "/D",
+                "/C",
+                r"C:\Users\me\AppData\Local\Programs\Antigravity\bin\agy.cmd",
+                "usage",
+                "--json"
+            ]
+        );
+
+        let (bare_exe, bare_args) = agy_command_spec("agy.CMD", &["--version"], true);
+        assert_eq!(bare_exe, "cmd.exe");
+        assert_eq!(bare_args, vec!["/D", "/C", "agy.CMD", "--version"]);
+
+        let (win_exe, win_args) = agy_command_spec("agy.exe", &["--version"], true);
+        assert_eq!(win_exe, "agy.exe");
+        assert_eq!(win_args, vec!["--version"]);
+
+        let (unix_exe, unix_args) = agy_command_spec("/usr/local/bin/agy", &["--version"], false);
+        assert_eq!(unix_exe, "/usr/local/bin/agy");
+        assert_eq!(unix_args, vec!["--version"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_agy_runner_times_out_hung_candidate_and_continues() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hung = dir.path().join("agy-hung");
+        let ok = dir.path().join("agy-ok");
+
+        std::fs::write(&hung, "#!/bin/sh\nsleep 10\n").expect("write hung script");
+        std::fs::write(&ok, "#!/bin/sh\nexit 0\n").expect("write ok script");
+        std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).expect("chmod hung");
+        std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o755)).expect("chmod ok");
+
+        let candidates = vec![
+            hung.to_string_lossy().to_string(),
+            ok.to_string_lossy().to_string(),
+        ];
+        let start = std::time::Instant::now();
+        let resolved = resolve_agy_runner_from(&candidates, std::time::Duration::from_millis(150));
+
+        assert_eq!(resolved.as_deref(), Some(ok.to_string_lossy().as_ref()));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(3),
+            "hung candidate should time out quickly"
         );
     }
 

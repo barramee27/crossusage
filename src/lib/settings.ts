@@ -1,7 +1,10 @@
 import { LazyStore } from "@tauri-apps/plugin-store";
 import type { PluginMeta, ProbeTarget } from "@/lib/plugin-types";
 import { normalizeModernLayout, EMPTY_MODERN_LAYOUT, type ModernLayoutState } from "@/lib/modern-layout";
-import { migrateAntigravityLineLabel } from "@/lib/antigravity-label-migration";
+import {
+  migrateAntigravityLineLabel,
+  migrateAntigravityProviderId,
+} from "@/lib/antigravity-label-migration";
 import { migrateCursorLineLabel } from "@/lib/cursor-label-migration";
 import {
   DEFAULT_APP_LOCALE,
@@ -308,6 +311,123 @@ export function migrateWindsurfToDevin(settings: PluginSettings): PluginSettings
     ...settings,
     order,
     disabled: Array.from(new Set(disabled)),
+  };
+}
+
+/**
+ * Consolidates legacy `antigravity-cli` and `antigravity-ide` settings into the
+ * single unified `antigravity` provider (IDE + CLI share the same account quota).
+ */
+export function migrateAntigravityProviders(settings: PluginSettings): PluginSettings {
+  const legacyIds = ["antigravity-cli", "antigravity-ide"];
+  const hasAnyLegacy =
+    settings.order.some((id) => legacyIds.includes(id) || id.startsWith("antigravity-cli:") || id.startsWith("antigravity-ide:")) ||
+    settings.disabled.some((id) => legacyIds.includes(id) || id.startsWith("antigravity-cli:") || id.startsWith("antigravity-ide:")) ||
+    Object.keys(settings.trayLines ?? {}).some((id) => legacyIds.includes(id) || id.startsWith("antigravity-cli:") || id.startsWith("antigravity-ide:")) ||
+    Object.keys(settings.providerInstances ?? {}).some(
+      (id) =>
+        id.startsWith("antigravity-cli:") ||
+        id.startsWith("antigravity-ide:") ||
+        legacyIds.includes(settings.providerInstances?.[id]?.baseProviderId ?? "")
+    );
+
+  if (!hasAnyLegacy) return settings;
+
+  const originalOrderSet = new Set(settings.order);
+  const originalDisabledSet = new Set(settings.disabled);
+  const originalInstanceKeys = new Set(Object.keys(settings.providerInstances ?? {}));
+  const isSourceEnabled = (id: string): boolean =>
+    (originalOrderSet.has(id) || originalInstanceKeys.has(id)) && !originalDisabledSet.has(id);
+
+  const enabledTargets = new Set<string>();
+  for (const id of [...settings.order, ...Object.keys(settings.providerInstances ?? {})]) {
+    if (isSourceEnabled(id)) {
+      enabledTargets.add(migrateAntigravityProviderId(id));
+    }
+  }
+
+  const hadBaseAntigravity = originalOrderSet.has("antigravity");
+  const hadLegacyBase = legacyIds.some(
+    (id) => originalOrderSet.has(id) || originalDisabledSet.has(id)
+  );
+  const allLegacyDisabled = legacyIds.every(
+    (id) => !originalOrderSet.has(id) || originalDisabledSet.has(id)
+  );
+
+  const order = Array.from(
+    new Set(settings.order.map((id) => migrateAntigravityProviderId(id)))
+  );
+  let disabled = Array.from(
+    new Set(settings.disabled.map((id) => migrateAntigravityProviderId(id)))
+  ).filter((id) => !enabledTargets.has(id));
+
+  if (
+    !enabledTargets.has("antigravity") &&
+    !hadBaseAntigravity &&
+    hadLegacyBase &&
+    allLegacyDisabled &&
+    !disabled.includes("antigravity")
+  ) {
+    disabled.push("antigravity");
+  }
+
+  const mergeTrayLineArrays = (existing: string[], incoming: string[]): string[] => {
+    const combined = Array.from(new Set([...existing, ...incoming]));
+    const real = combined.filter((l) => l !== "__NONE__");
+    if (real.length > 0) return real;
+    return combined.includes("__NONE__") ? ["__NONE__"] : [];
+  };
+
+  const trayLines: Record<string, string[]> = {};
+  const trayLinePriority: Record<string, number> = {};
+  for (const [key, lines] of Object.entries(settings.trayLines ?? {})) {
+    const nextKey = migrateAntigravityProviderId(key);
+    const migrated = Array.isArray(lines)
+      ? Array.from(new Set(lines.map((l) => migrateAntigravityLineLabel(key, l))))
+      : lines;
+    const priority = key === nextKey ? 3 : isSourceEnabled(key) ? 2 : 1;
+    const existingPriority = trayLinePriority[nextKey] ?? 0;
+
+    if (!trayLines[nextKey] || priority > existingPriority) {
+      trayLines[nextKey] = migrated;
+      trayLinePriority[nextKey] = priority;
+    } else if (
+      priority === existingPriority &&
+      Array.isArray(trayLines[nextKey]) &&
+      Array.isArray(migrated)
+    ) {
+      trayLines[nextKey] = mergeTrayLineArrays(trayLines[nextKey], migrated);
+    }
+  }
+
+  const providerInstances: Record<string, ProviderInstanceSettings> = {};
+  const instancePriority: Record<string, number> = {};
+  for (const [id, inst] of Object.entries(settings.providerInstances ?? {})) {
+    const nextId = migrateAntigravityProviderId(id);
+    const nextBase = migrateAntigravityProviderId(inst.baseProviderId);
+    const priority = id === nextId ? 3 : isSourceEnabled(id) ? 2 : 1;
+    const existing = providerInstances[nextId];
+    const existingPriority = instancePriority[nextId] ?? 0;
+
+    if (!existing) {
+      providerInstances[nextId] = { ...inst, baseProviderId: nextBase };
+      instancePriority[nextId] = priority;
+    } else if (priority > existingPriority) {
+      const label = inst.label?.trim() ? inst.label : existing.label;
+      providerInstances[nextId] = { ...existing, ...inst, baseProviderId: nextBase, label };
+      instancePriority[nextId] = priority;
+    } else if (priority === existingPriority) {
+      const label = existing.label?.trim() ? existing.label : inst.label;
+      providerInstances[nextId] = { ...inst, ...existing, baseProviderId: nextBase, label };
+    }
+  }
+
+  return {
+    ...settings,
+    order,
+    disabled,
+    trayLines,
+    providerInstances,
   };
 }
 

@@ -1,5 +1,6 @@
 const CURSOR_LABEL_MIGRATION: Record<string, string> = {
-  "Auto usage": "Cursor Models",
+  "Auto usage": "Build Models",
+  "Cursor Models": "Build Models",
   "API usage": "Other Models",
 }
 
