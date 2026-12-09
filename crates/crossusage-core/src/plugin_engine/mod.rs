@@ -5,7 +5,7 @@ pub mod runtime;
 use manifest::LoadedPlugin;
 use std::path::{Path, PathBuf};
 
-const RETIRED_BUNDLED_PLUGIN_IDS: &[&str] = &["windsurf"];
+const RETIRED_BUNDLED_PLUGIN_IDS: &[&str] = &["windsurf", "antigravity-cli", "antigravity-ide"];
 
 pub fn initialize_plugins(
     app_data_dir: &Path,
@@ -32,7 +32,6 @@ pub fn initialize_plugins(
         if bundled_dir.exists() {
             let new_plugins = list_missing_plugin_dirs(&bundled_dir, &install_dir);
             copy_dir_recursive(&bundled_dir, &install_dir);
-            remove_retired_bundled_plugins(&install_dir);
             if !new_plugins.is_empty() {
                 log::info!(
                     "synced {} new bundled plugin(s) into {}: {}",
@@ -49,6 +48,7 @@ pub fn initialize_plugins(
         }
     }
 
+    remove_retired_bundled_plugins(&install_dir);
     let plugins = load_active_plugins_from_dir(&install_dir);
     (install_dir, plugins)
 }
@@ -345,5 +345,32 @@ mod tests {
 
         assert!(mismatched_dir.exists());
         assert!(plugins.is_empty());
+    }
+
+    #[test]
+    #[serial]
+    fn initialize_plugins_retires_legacy_antigravity_cli_and_ide_plugins() {
+        let root = TempDir::new("retired-antigravity");
+        let _cwd = CurrentDirGuard::enter(root.path());
+        let app_data_dir = root.path().join("app-data");
+        let install_dir = app_data_dir.join("plugins");
+
+        write_plugin(&install_dir, "antigravity", "Antigravity");
+        write_plugin(&install_dir, "antigravity-cli", "Antigravity CLI");
+        write_plugin(&install_dir, "antigravity-ide", "Antigravity IDE");
+        write_plugin(&install_dir, "custom", "Custom");
+
+        let (loaded_dir, plugins) = initialize_plugins(&app_data_dir, None);
+        let ids: Vec<_> = plugins
+            .iter()
+            .map(|plugin| plugin.manifest.id.as_str())
+            .collect();
+
+        assert_eq!(loaded_dir, install_dir);
+        assert!(loaded_dir.join("antigravity").exists());
+        assert!(!loaded_dir.join("antigravity-cli").exists());
+        assert!(!loaded_dir.join("antigravity-ide").exists());
+        assert!(loaded_dir.join("custom").exists());
+        assert_eq!(ids, vec!["antigravity", "custom"]);
     }
 }
