@@ -2,34 +2,41 @@
 
 **CrossUsage** ships **1.x** releases from [github.com/barramee27/crossusage](https://github.com/barramee27/crossusage). Older **0.6.x** sections below are **archived OpenUsage upstream** notes, not CrossUsage release numbers.
 
-## Unreleased
+## 1.7.0
 
-### New features
+**Theme:** Fork MINOR — Tray hover card, start hidden in tray, native Rust CLI usage scanners (no `ccusage`), Perplexity cookie auth, Cursor daily spend lines, plus OpenUsage **v0.8.0–v0.8.2-beta.3** (Waves 1–3).
 
-- **OpenUsage 0.8.0–0.8.2-beta.3 port (Wave 1–3)** (#61, #62, #63):
-  - **Antigravity (unified)** — consolidated `antigravity-cli` and `antigravity-ide` into a single `antigravity` provider backed by sandboxed `agy usage --json` (`ctx.host.agy.usage()`), IDE/CLI language server discovery, OAuth keychain/state.vscdb fallback, Argon Weekly support, `Claude & GPT 5h` / `Claude & GPT Weekly` buckets, and automatic settings/layout migration (#61).
-  - **Grok Build (formerly Cursor)** — updated display naming to **Grok Build** / **Grok Build Nightly** with **Build Models** label migrations, added Unified Accounts support (`GetComplatCreditBalance` + `usage-status?scope=user`), and paired team pool vs personal cap budgets correctly (#61).
-  - **Rate Limit Resets claim actions (Claude & Z.ai)** — extended the interactive reset-claim popover and `run_plugin_action` host bridge beyond Codex to support claiming Claude and Z.ai rate-limit reset credits (#62).
-  - **OpenRouter & OpenCode Go** — added workspace-scoped Management key support (403 credits + paginated `/api/v1/keys`), Budget, Free Requests, BYOK spend, UTC reset windows, and activity breakdown for OpenRouter; added OpenCode Go plan detection and `OPENCODE_API_KEY` fallback (#61, #62).
-  - **Ollama** — accepted free-plan balance responses with zero included allowance, read plan via `/api/me`, and added 30-day per-model usage history (#61).
-  - **Copilot GHE.com** — added GitHub Enterprise Cloud (`GH_HOST` / `*.ghe.com`) authentication and usage support without overwriting cached tokens on non-auth fallback errors (#63).
-  - **Durations, pace marks & "Use it or lose it" alerts** — rolled up long reset durations into months/years (`mo`/`y`), added even-pace markers and tooltips on Modern progress bars, and added an optional **Use it or lose it** alert (>50% remaining within 24h of reset) in Settings (#63).
-- **Tray hover card & start hidden** — added a Windows tray hover card listing every pinned usage line with compact column spacing (#59, #60), kept Windows hover tips on whole lines (#56), and added **Start hidden in the tray** under Settings (#55).
-- **Native Rust CLI usage scanners** — replaced external `ccusage` subprocesses with native Rust local usage scanners and improved Cursor Linux auth/keyring handling (#54).
-- **Perplexity (Windows/Linux)** — paste a perplexity.ai `next-auth` session cookie in **Settings → Providers → Perplexity → Set credentials**; the plugin now reads API credits, per-mode availability and plan from the same REST API the website uses. macOS auto-detect is unchanged. The credentials dialog names the cookie option for Perplexity (#46).
-- **Cursor** — emit `Today`, `Yesterday`, and `Last 30 Days` spend lines from the billing/events daily export so Cursor populates the Modern **Total Spend** card, and explicitly label whether costs are billed on-demand (`csv`) or estimated at API rates (`events`) (#45).
+### New Features
 
-### Bug fixes
+- **Antigravity (unified)** — consolidated `antigravity-cli` and `antigravity-ide` into a single `antigravity` provider backed by sandboxed `agy usage --json` (`ctx.host.agy.usage()`), IDE/CLI language server discovery, OAuth keychain/`state.vscdb` fallback, Argon Weekly support, `Claude & GPT 5h` / `Claude & GPT Weekly` buckets, and automatic settings/layout migration ([#61](https://github.com/barramee27/crossusage/pull/61)) by @barramee27
+- **Grok Build (formerly Cursor)** — updated display naming to **Grok Build** / **Grok Build Nightly** with **Build Models** label migrations, added Unified Accounts support (`GetComplatCreditBalance` + `usage-status?scope=user`), and paired team pool vs personal cap budgets correctly ([#61](https://github.com/barramee27/crossusage/pull/61)) by @barramee27
+- **Rate Limit Resets claim actions (Claude & Z.ai)** — extended the interactive reset-claim popover and `run_plugin_action` host bridge beyond Codex to support claiming Claude and Z.ai rate-limit reset credits ([#62](https://github.com/barramee27/crossusage/pull/62)) by @barramee27
+- **OpenRouter & OpenCode Go** — added workspace-scoped Management key support (403 credits + paginated `/api/v1/keys`), Budget, Free Requests, BYOK spend, UTC reset windows, and activity breakdown for OpenRouter; added OpenCode Go plan detection and `OPENCODE_API_KEY` fallback ([#61](https://github.com/barramee27/crossusage/pull/61), [#62](https://github.com/barramee27/crossusage/pull/62)) by @barramee27
+- **Ollama** — accepted free-plan balance responses with zero included allowance, read plan via `/api/me`, and added 30-day per-model usage history ([#61](https://github.com/barramee27/crossusage/pull/61)) by @barramee27
+- **Copilot GHE.com** — added GitHub Enterprise Cloud (`GH_HOST` / `*.ghe.com`) authentication and usage support without overwriting cached tokens on non-auth fallback errors ([#63](https://github.com/barramee27/crossusage/pull/63)) by @barramee27
+- **Durations, pace marks & "Use it or lose it" alerts** — rolled up long reset durations into months/years (`mo`/`y`), added even-pace markers and tooltips on Modern progress bars, and added an optional **Use it or lose it** alert (>50% remaining within 24h of reset) in Settings ([#63](https://github.com/barramee27/crossusage/pull/63)) by @barramee27
+- **Tray hover card** — added a Windows tray hover card listing every pinned usage line with compact column spacing ([#59](https://github.com/barramee27/crossusage/pull/59), [#60](https://github.com/barramee27/crossusage/pull/60)) by @sonanchenko
+- **Start hidden in tray** — added **Start hidden in the tray** option in Settings ([#55](https://github.com/barramee27/crossusage/pull/55)) by @sonanchenko
+- **Native Rust CLI usage scanners** — replaced external `ccusage` subprocesses with native Rust local usage scanners and improved Cursor Linux auth/keyring handling ([#54](https://github.com/barramee27/crossusage/pull/54)) by @barramee27
+- **Perplexity (Windows/Linux)** — paste a `perplexity.ai` `next-auth` session cookie in **Settings → Providers → Perplexity → Set credentials** to read API credits, per-mode availability, and plan from the REST API ([#46](https://github.com/barramee27/crossusage/pull/46)) by @sonanchenko
+- **Cursor daily spend** — emit `Today`, `Yesterday`, and `Last 30 Days` spend lines from the billing/events daily export and label billed on-demand (`csv`) vs API-rate estimated (`events`) costs ([#45](https://github.com/barramee27/crossusage/pull/45)) by @sonanchenko
 
-- **Antigravity upgrade cleanup** — added `antigravity-cli` and `antigravity-ide` to `RETIRED_BUNDLED_PLUGIN_IDS` and ran retired-plugin cleanup unconditionally so upgraded desktop and CLI installs remove stale duplicate Antigravity plugins from the user plugins directory.
-- **Tauri UI responsiveness** — offloaded `query_cursor_usage_stats`, `codex_claim_reset_credit`, and `get_support_bundle_json` onto `tauri::async_runtime::spawn_blocking` and guarded stale usage-stats responses so switching to the Grok Build tab no longer blocks the WebView thread (#64).
-- **Cursor usage-stats export** — scaled CSV export timeouts for multi-month ranges (#57).
-- **Claude, Grok & Z.ai** — mapped Claude Max 5x → Max / Max 20x → Ultra and formatted uncapped extra usage as `$X spent`, formatted Grok pay-as-you-go `onDemandCap` in dollars, and detected Z.ai HTTP 200 code-401 invalid keys / missing GLM Coding Plan notices plus unexpired Rate Limit Resets (#61).
-- **Installer** — resolved the latest release by default and detected all Linux distributions (#53).
-- **Antigravity CLI** — restored Gemini session and weekly quota windows from Google's quota summary with a versioned CLI identity (#48, #49).
-- **JetBrains AI Assistant** — probed live IDE RPC, Junie cloud API, and local logs before stale XML, fixed live quota caps/token refresh/session ranking, and parsed `idea.log` timestamps in local time (#47).
-- **Cursor (3.2x+)** — detect `cursor-safe-storage:` ciphertext tokens in `state.vscdb` so they are never sent as Bearer/refresh tokens, and fall back to the plaintext `auth.json` written by `agent login` (Cursor CLI) (#44).
-- **Provider order** — keep the saved provider order on startup instead of re-sorting it alphabetically. Fresh installs use plugin ID order; newly discovered providers append to the saved list (#43).
+### Bug Fixes
+
+- **Antigravity upgrade cleanup** — retired legacy `antigravity-cli` and `antigravity-ide` plugin directories unconditionally on startup so upgraded installs remove stale duplicates ([#66](https://github.com/barramee27/crossusage/pull/66)) by @barramee27
+- **Tauri UI responsiveness** — offloaded `query_cursor_usage_stats`, `codex_claim_reset_credit`, and `get_support_bundle_json` onto `tauri::async_runtime::spawn_blocking` and guarded stale usage-stats responses ([#64](https://github.com/barramee27/crossusage/pull/64)) by @barramee27
+- **Cursor usage-stats export** — scaled CSV export timeouts for multi-month ranges ([#57](https://github.com/barramee27/crossusage/pull/57)) by @barramee27
+- **Windows tray tooltip** — kept Windows hover tips on whole lines ([#56](https://github.com/barramee27/crossusage/pull/56)) by @sonanchenko
+- **Claude, Grok & Z.ai** — mapped Claude Max 5x → Max / Max 20x → Ultra and formatted uncapped extra usage as `$X spent`, formatted Grok pay-as-you-go `onDemandCap` in dollars, and detected Z.ai HTTP 200 code-401 invalid keys / missing GLM Coding Plan notices plus unexpired Rate Limit Resets ([#61](https://github.com/barramee27/crossusage/pull/61)) by @barramee27
+- **Installer** — resolved latest release by default and detected all Linux distributions ([#53](https://github.com/barramee27/crossusage/pull/53)) by @barramee27
+- **Antigravity CLI** — restored Gemini session and weekly quota windows from Google's quota summary with a versioned CLI identity ([#49](https://github.com/barramee27/crossusage/pull/49)) by @Or1j1n
+- **JetBrains AI Assistant** — probed live IDE RPC, Junie cloud API, and local logs before stale XML, fixed live quota caps/token refresh/session ranking, and parsed `idea.log` timestamps in local time ([#47](https://github.com/barramee27/crossusage/pull/47)) by @barramee27
+- **Cursor (3.2x+)** — detected `cursor-safe-storage:` ciphertext tokens in `state.vscdb` and fell back to plaintext `auth.json` written by `agent login` ([#44](https://github.com/barramee27/crossusage/pull/44)) by @sonanchenko
+- **Provider order** — preserved saved provider order on startup instead of re-sorting alphabetically ([#43](https://github.com/barramee27/crossusage/pull/43)) by @Or1j1n
+
+---
+
+**Full Changelog**: [v1.6.1...v1.7.0](https://github.com/barramee27/crossusage/compare/v1.6.1...v1.7.0)
 
 ## 1.6.1
 
