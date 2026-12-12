@@ -2,8 +2,8 @@
 
 use anyhow::{bail, Result};
 use crossusage_core::cursor_usage_export::{
-    aggregate_by_model, aggregate_by_provider, download_cursor_usage_csv, parse_usage_csv, resolve_date_range,
-    to_epoch_range_ms, RowAgg,
+    aggregate_by_model, aggregate_by_provider, fetch_and_parse_cursor_usage_csv, resolve_date_range,
+    RowAgg,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -78,10 +78,7 @@ pub fn run_usage_stats(args: UsageStatsArgs) -> Result<()> {
     }
 
     let (since, until) = resolve_date_range(args.since.as_deref(), args.until.as_deref())?;
-    let (start_ms, end_ms) = to_epoch_range_ms(&since, &until)?;
-
-    let csv_text = download_cursor_usage_csv(start_ms, end_ms)?;
-    let rows = parse_usage_csv(&csv_text, &since, &until)?;
+    let rows = fetch_and_parse_cursor_usage_csv(&since, &until)?;
 
     if rows.is_empty() {
         println!("No Cursor usage rows in range {since}–{until}.");

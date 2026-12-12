@@ -190,12 +190,25 @@ fn row_in_range(date_yyyymmdd: &str, since: &str, until: &str) -> bool {
     date_yyyymmdd >= since && date_yyyymmdd <= until
 }
 
+#[derive(Debug)]
+struct TruncatedCsvError(String);
+
+impl std::fmt::Display for TruncatedCsvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TruncatedCsvError {}
+
 pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUsageRow>> {
     let mut rdr = csv::ReaderBuilder::new()
         .has_headers(true)
+        .flexible(true)
         .from_reader(text.as_bytes());
 
     let headers = rdr.headers()?.clone();
+    let expected_cols = headers.len();
     let required = [
         "Date",
         "Model",
@@ -220,32 +233,51 @@ pub fn parse_usage_csv(text: &str, since: &str, until: &str) -> Result<Vec<CsvUs
     };
     let i_date = col("Date")?;
     let i_model = col("Model")?;
+    let i_in_cw = col("Input (w/ Cache Write)")?;
+    let i_in_nc = col("Input (w/o Cache Write)")?;
+    let i_cache_read = col("Cache Read")?;
+    let i_output = col("Output Tokens")?;
+    let i_total = col("Total Tokens")?;
+    let i_cost = col("Cost")?;
 
     let mut out = Vec::new();
-    for rec in rdr.records() {
-        let rec = rec?;
+    for (idx, rec) in rdr.records().enumerate() {
+        let line_num = idx + 2;
+        let rec = rec.map_err(|e| {
+            anyhow::Error::new(TruncatedCsvError(format!(
+                "Cursor CSV export was truncated or malformed at line {line_num}: {e}"
+            )))
+        })?;
+        if rec.iter().all(|f| f.trim().is_empty()) {
+            continue;
+        }
+        if rec.len() < expected_cols {
+            let preview: String = rec.get(0).unwrap_or("").chars().take(80).collect();
+            return Err(anyhow::Error::new(TruncatedCsvError(format!(
+                "Cursor CSV export was truncated or malformed at line {line_num} (got {} field(s), expected {expected_cols}, first field: {preview:?}) — upstream export stream likely timed out mid-transfer.",
+                rec.len()
+            ))));
+        }
+
         let date_raw = rec.get(i_date).unwrap_or("");
-        let date_yyyymmdd = csv_date_to_yyyymmdd(date_raw)?;
+        let date_yyyymmdd = csv_date_to_yyyymmdd(date_raw).map_err(|e| {
+            anyhow::Error::new(TruncatedCsvError(format!(
+                "Cursor CSV export had an invalid date at line {line_num}: {e}"
+            )))
+        })?;
         if !row_in_range(&date_yyyymmdd, since, until) {
             continue;
         }
-        let get = |name: &str| -> Result<&str> {
-            let i = headers
-                .iter()
-                .position(|h| h == name)
-                .with_context(|| format!("missing column {name}"))?;
-            Ok(rec.get(i).unwrap_or(""))
-        };
         let model = rec.get(i_model).unwrap_or("").trim().to_string();
         if model.is_empty() {
             continue;
         }
-        let input_cache_write = parse_int_cell(get("Input (w/ Cache Write)")?);
-        let input_no_cache = parse_int_cell(get("Input (w/o Cache Write)")?);
-        let cache_read = parse_int_cell(get("Cache Read")?);
-        let output_tokens = parse_int_cell(get("Output Tokens")?);
-        let total_tokens = parse_int_cell(get("Total Tokens")?);
-        let cost_usd = parse_cost_cell(get("Cost")?);
+        let input_cache_write = parse_int_cell(rec.get(i_in_cw).unwrap_or(""));
+        let input_no_cache = parse_int_cell(rec.get(i_in_nc).unwrap_or(""));
+        let cache_read = parse_int_cell(rec.get(i_cache_read).unwrap_or(""));
+        let output_tokens = parse_int_cell(rec.get(i_output).unwrap_or(""));
+        let total_tokens = parse_int_cell(rec.get(i_total).unwrap_or(""));
+        let cost_usd = parse_cost_cell(rec.get(i_cost).unwrap_or(""));
 
         let sum_tokens = input_cache_write + input_no_cache + cache_read + output_tokens;
         if input_no_cache == 0
@@ -468,7 +500,7 @@ pub struct CursorMtdTotals {
 }
 
 static MTD_CACHE: Mutex<Option<(String, Instant, CursorMtdTotals)>> = Mutex::new(None);
-static CSV_RANGE_CACHE: Mutex<Option<(String, Instant, String)>> = Mutex::new(None);
+static CSV_RANGE_CACHE: Mutex<Option<(String, Instant, Vec<CsvUsageRow>)>> = Mutex::new(None);
 const MTD_CACHE_TTL: Duration = Duration::from_secs(45 * 60);
 
 #[derive(Debug, Clone, Serialize)]
@@ -604,22 +636,60 @@ fn validate_yyyymmdd(s: &str) -> Result<()> {
     Ok(())
 }
 
+const CSV_MAX_CHUNK_DAYS: i64 = 90;
+
+fn parse_yyyymmdd(s: &str) -> Result<NaiveDate> {
+    if s.len() != 8 || !s.chars().all(|c| c.is_ascii_digit()) {
+        bail!("invalid YYYYMMDD date {s:?}");
+    }
+    let y: i32 = s[0..4].parse()?;
+    let m: u32 = s[4..6].parse()?;
+    let d: u32 = s[6..8].parse()?;
+    NaiveDate::from_ymd_opt(y, m, d).with_context(|| format!("invalid calendar date {s}"))
+}
+
+fn format_yyyymmdd(d: NaiveDate) -> String {
+    format!("{:04}{:02}{:02}", d.year(), d.month(), d.day())
+}
+
+/// Split an inclusive `[since, until]` (`YYYYMMDD`) range into contiguous windows of at most
+/// `max_days` calendar days so Cursor's streaming CSV export does not hit upstream timeouts.
+fn split_date_range_chunks(since: &str, until: &str, max_days: i64) -> Result<Vec<(String, String)>> {
+    let start = parse_yyyymmdd(since)?;
+    let end = parse_yyyymmdd(until)?;
+    if start > end {
+        bail!("since ({since}) must be <= until ({until})");
+    }
+    let step = max_days.max(1) - 1;
+    let mut chunks = Vec::new();
+    let mut cur = start;
+    while cur <= end {
+        let chunk_end = (cur + chrono::Duration::days(step)).min(end);
+        chunks.push((format_yyyymmdd(cur), format_yyyymmdd(chunk_end)));
+        cur = match chunk_end.succ_opt() {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    Ok(chunks)
+}
+
 pub fn to_epoch_range_ms(since: &str, until: &str) -> Result<(i64, i64)> {
-    let y1: i32 = since[0..4].parse()?;
-    let m1: u32 = since[4..6].parse()?;
-    let d1: u32 = since[6..8].parse()?;
-    let y2: i32 = until[0..4].parse()?;
-    let m2: u32 = until[4..6].parse()?;
-    let d2: u32 = until[6..8].parse()?;
-    let nd1 = NaiveDate::from_ymd_opt(y1, m1, d1).unwrap();
-    let nd2 = NaiveDate::from_ymd_opt(y2, m2, d2).unwrap();
+    let nd1 = parse_yyyymmdd(since)?;
+    let nd2 = parse_yyyymmdd(until)?;
+    let start_naive = nd1.and_hms_opt(0, 0, 0).unwrap();
+    let end_naive = nd2.and_hms_milli_opt(23, 59, 59, 999).unwrap();
     let start = Local
-        .from_local_datetime(&nd1.and_hms_opt(0, 0, 0).unwrap())
-        .unwrap()
+        .from_local_datetime(&start_naive)
+        .earliest()
+        .or_else(|| Local.from_local_datetime(&start_naive).latest())
+        .unwrap_or_else(|| Utc.from_utc_datetime(&start_naive).with_timezone(&Local))
         .timestamp_millis();
     let end = Local
-        .from_local_datetime(&nd2.and_hms_opt(23, 59, 59).unwrap())
-        .unwrap()
+        .from_local_datetime(&end_naive)
+        .latest()
+        .or_else(|| Local.from_local_datetime(&end_naive).earliest())
+        .unwrap_or_else(|| Utc.from_utc_datetime(&end_naive).with_timezone(&Local))
         .timestamp_millis();
     Ok((start, end))
 }
@@ -1006,24 +1076,12 @@ fn csv_export_timeout(start_ms: i64, end_ms: i64) -> Duration {
     }
 }
 
-pub fn download_cursor_usage_csv_for_plugin_with_account(
-    plugin_id: &str,
-    account: Option<&CursorExportAccount>,
+fn download_csv_chunk(
+    client: &reqwest::blocking::Client,
+    cookie: &str,
     start_ms: i64,
     end_ms: i64,
 ) -> Result<String> {
-    let db_path = account
-        .is_none()
-        .then(|| resolve_state_db_for_plugin(plugin_id))
-        .flatten();
-    let access = resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)?;
-    let cookie = build_session_cookie(&access)?;
-
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(csv_export_timeout(start_ms, end_ms))
-        .build()?;
-
     let url = format!(
         "{EXPORT_URL}?startDate={}&endDate={}&strategy=tokens",
         start_ms, end_ms
@@ -1047,31 +1105,99 @@ pub fn download_cursor_usage_csv_for_plugin_with_account(
     Ok(resp.text()?)
 }
 
-fn fetch_csv_cached(
+pub fn download_cursor_usage_csv_for_plugin_with_account(
+    plugin_id: &str,
+    account: Option<&CursorExportAccount>,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<String> {
+    let db_path = account
+        .is_none()
+        .then(|| resolve_state_db_for_plugin(plugin_id))
+        .flatten();
+    let access = resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)?;
+    let cookie = build_session_cookie(&access)?;
+
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(csv_export_timeout(start_ms, end_ms))
+        .build()?;
+
+    download_csv_chunk(&client, &cookie, start_ms, end_ms)
+}
+
+/// Download and parse Cursor CSV usage rows across `[since, until]` (`YYYYMMDD`),
+/// automatically splitting spans > 90 days into chunks and retrying a chunk once
+/// if Cursor's streaming export truncates mid-transfer.
+pub fn fetch_and_parse_cursor_usage_csv(since: &str, until: &str) -> Result<Vec<CsvUsageRow>> {
+    fetch_and_parse_usage_csv_for_plugin_with_account("cursor", None, since, until)
+}
+
+pub fn fetch_and_parse_usage_csv_for_plugin_with_account(
     plugin_id: &str,
     account: Option<&CursorExportAccount>,
     since: &str,
     until: &str,
-) -> Result<String> {
+) -> Result<Vec<CsvUsageRow>> {
+    let chunks = split_date_range_chunks(since, until, CSV_MAX_CHUNK_DAYS)?;
+    let db_path = account
+        .is_none()
+        .then(|| resolve_state_db_for_plugin(plugin_id))
+        .flatten();
+    let access = resolve_cursor_access_token(plugin_id, db_path.as_ref(), account)?;
+    let cookie = build_session_cookie(&access)?;
+
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(CSV_LONG_RANGE_TIMEOUT_SECS))
+        .build()?;
+
+    let mut all_rows = Vec::new();
+    for (c_since, c_until) in chunks {
+        let (start_ms, end_ms) = to_epoch_range_ms(&c_since, &c_until)?;
+        let mut attempt = 0u8;
+        let parsed = loop {
+            let csv_text = download_csv_chunk(&client, &cookie, start_ms, end_ms)?;
+            match parse_usage_csv(&csv_text, &c_since, &c_until) {
+                Ok(rows) => break rows,
+                Err(err) if attempt == 0 && err.is::<TruncatedCsvError>() => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                Err(err) => {
+                    return Err(err.context(format!(
+                        "failed while fetching Cursor CSV chunk {c_since}..{c_until}"
+                    )));
+                }
+            }
+        };
+        all_rows.extend(parsed);
+    }
+    Ok(all_rows)
+}
+
+fn fetch_csv_rows_cached(
+    plugin_id: &str,
+    account: Option<&CursorExportAccount>,
+    since: &str,
+    until: &str,
+) -> Result<Vec<CsvUsageRow>> {
     let scope = account
         .map(|a| a.instance_id.as_str())
         .unwrap_or(plugin_id);
     let cache_key = format!("{scope}:{since}-{until}");
     if let Ok(guard) = CSV_RANGE_CACHE.lock() {
-        if let Some((key, at, text)) = guard.as_ref() {
+        if let Some((key, at, rows)) = guard.as_ref() {
             if key == &cache_key && at.elapsed() < MTD_CACHE_TTL {
-                return Ok(text.clone());
+                return Ok(rows.clone());
             }
         }
     }
-    let (start_ms, end_ms) = to_epoch_range_ms(since, until)?;
-    let text = download_cursor_usage_csv_for_plugin_with_account(
-        plugin_id, account, start_ms, end_ms,
-    )?;
+    let rows = fetch_and_parse_usage_csv_for_plugin_with_account(plugin_id, account, since, until)?;
     if let Ok(mut guard) = CSV_RANGE_CACHE.lock() {
-        *guard = Some((cache_key, Instant::now(), text.clone()));
+        *guard = Some((cache_key, Instant::now(), rows.clone()));
     }
-    Ok(text)
+    Ok(rows)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1522,12 +1648,9 @@ fn load_cursor_usage_rows_with_events_fallback(
 ) -> Result<(Vec<CsvUsageRow>, UsageSource)> {
     pick_usage_rows(
         fetch_cursor_usage_rows_via_events(plugin_id, account, since, until),
-        || {
-            let csv_text = match preloaded_csv {
-                Some(t) => t,
-                None => fetch_csv_cached(plugin_id, account, since, until)?,
-            };
-            parse_usage_csv(&csv_text, since, until)
+        || match preloaded_csv {
+            Some(t) => parse_usage_csv(&t, since, until),
+            None => fetch_csv_rows_cached(plugin_id, account, since, until),
         },
     )
 }
@@ -1855,5 +1978,50 @@ mod tests {
             csv_export_timeout(0, 400 * day_ms),
             Duration::from_secs(CSV_LONG_RANGE_TIMEOUT_SECS)
         );
+    }
+
+    #[test]
+    fn parse_usage_csv_flags_truncated_single_field_row_as_retryable() {
+        let csv = concat!(
+            "Date,Cloud Agent ID,Automation ID,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n",
+            "\"2026-03-01T12:00:00Z\",\"\",\"\",\"Usage\",\"gpt-5\",\"No\",\"100\",\"200\",\"300\",\"400\",\"1000\",\"$1.50\"\n",
+            "\"2026-03-01T11:59:00Z\"\n",
+        );
+        let err = parse_usage_csv(csv, "20260301", "20260331").unwrap_err();
+        assert!(err.is::<TruncatedCsvError>(), "expected TruncatedCsvError, got: {err:#}");
+        assert!(err.to_string().contains("line 3"));
+        assert!(err.to_string().contains("got 1 field(s), expected 12"));
+    }
+
+    #[test]
+    fn parse_usage_csv_skips_blank_lines() {
+        let csv = concat!(
+            "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n",
+            "2026-03-01T12:00:00Z,Usage,gpt-5,No,100,200,300,400,1000,$1.50\n",
+            "\n",
+            "   \n",
+        );
+        let rows = parse_usage_csv(csv, "20260301", "20260331").unwrap();
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn split_date_range_chunks_handles_short_and_multi_year_spans() {
+        let short = split_date_range_chunks("20261201", "20261212", CSV_MAX_CHUNK_DAYS).unwrap();
+        assert_eq!(short, vec![("20261201".to_string(), "20261212".to_string())]);
+
+        let long = split_date_range_chunks("20250101", "20261212", CSV_MAX_CHUNK_DAYS).unwrap();
+        assert_eq!(long.len(), 8);
+        assert_eq!(long.first().unwrap().0, "20250101");
+        assert_eq!(long.last().unwrap().1, "20261212");
+        for pair in long.windows(2) {
+            let prev_end = parse_yyyymmdd(&pair[0].1).unwrap();
+            let next_start = parse_yyyymmdd(&pair[1].0).unwrap();
+            assert_eq!(next_start, prev_end.succ_opt().unwrap(), "chunks must be contiguous with no overlap");
+        }
+        for (s, u) in &long {
+            let days = (parse_yyyymmdd(u).unwrap() - parse_yyyymmdd(s).unwrap()).num_days() + 1;
+            assert!(days >= 1 && days <= CSV_MAX_CHUNK_DAYS);
+        }
     }
 }
