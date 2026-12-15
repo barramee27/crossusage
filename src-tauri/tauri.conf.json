@@ -17,13 +17,13 @@
         "title": "CrossUsage",
         "width": 600,
         "height": 800,
-        "resizable": false,
-        "decorations": false,
+        "resizable": true,
+        "decorations": true,
         "transparent": true,
         "visible": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "shadow": false
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "shadow": true
       },
       {
         "label": "trayhover",
