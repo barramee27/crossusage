@@ -2996,6 +2996,106 @@ describe("cursor plugin: encrypted state.vscdb tokens and the CLI auth file", ()
     expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
   })
 
+  it("decrypts Windows sibling auth.dpapi when auth.json has storedIn: os-secret-store", async () => {
+    const ctx = makeCtx()
+    const dpapiAccess = makeJwt({ exp: 9999999999, sub: "user_win_dpapi" })
+    const dpapiRefresh = makeJwt({ exp: 9999999999 })
+    mockStateDb(ctx, { "cursorAuth/accessToken": CIPHERTEXT, "cursorAuth/refreshToken": CIPHERTEXT })
+    ctx.host.fs.writeText(CLI_AUTH_PATH, JSON.stringify({ storedIn: "os-secret-store" }))
+    ctx.host.fs.writeText(
+      "~/AppData/Roaming/Cursor/auth.dpapi",
+      JSON.stringify({ version: 1, dpapi: "AQAAANCMnd8=" }),
+    )
+    ctx.host.fs.writeText.mockClear()
+    ctx.host.crypto.unprotectDpapi.mockImplementation((b64) => {
+      expect(b64).toBe("AQAAANCMnd8=")
+      return JSON.stringify({ accessToken: dpapiAccess, refreshToken: dpapiRefresh })
+    })
+    mockApi(ctx)
+
+    const plugin = await loadPlugin()
+    const result = plugin.probe(ctx)
+
+    expect(result.lines.length).toBeGreaterThan(0)
+    expect(ctx.host.crypto.unprotectDpapi).toHaveBeenCalledTimes(1)
+    const sent = ctx.host.http.request.mock.calls.map(bearerOf).filter(Boolean)
+    expect(sent.length).toBeGreaterThan(0)
+    for (const header of sent) {
+      expect(header).toBe("Bearer " + dpapiAccess)
+    }
+    expect(ctx.host.fs.writeText).not.toHaveBeenCalled()
+  })
+
+  it("reports a clear OS secret store error instead of suggesting agent login when auth.dpapi fails", async () => {
+    const ctx = makeCtx()
+    mockStateDb(ctx, { "cursorAuth/accessToken": CIPHERTEXT, "cursorAuth/refreshToken": CIPHERTEXT })
+    ctx.host.fs.writeText(CLI_AUTH_PATH, JSON.stringify({ storedIn: "os-secret-store" }))
+    ctx.host.fs.writeText(
+      "~/AppData/Roaming/Cursor/auth.dpapi",
+      JSON.stringify({ version: 1, dpapi: "AQAAANCMnd8=" }),
+    )
+    ctx.host.crypto.unprotectDpapi.mockImplementation(() => {
+      throw new Error("CryptUnprotectData failed (Win32 error 0x8009000b)")
+    })
+    mockApi(ctx)
+
+    const plugin = await loadPlugin()
+    let message = ""
+    try {
+      plugin.probe(ctx)
+    } catch (e) {
+      message = String(e)
+    }
+    expect(message).toContain("OS secret store")
+    expect(message).toContain("auth.dpapi")
+    expect(message).not.toContain("agent login")
+    expect(ctx.host.http.request).not.toHaveBeenCalled()
+  })
+
+  it("skips auth.dpapi when auth.json marks signedOut: true or auth.dpapi has unknown version", async () => {
+    const ctx = makeCtx()
+    mockStateDb(ctx, { "cursorAuth/accessToken": CIPHERTEXT, "cursorAuth/refreshToken": CIPHERTEXT })
+    ctx.host.fs.writeText(CLI_AUTH_PATH, JSON.stringify({ storedIn: "os-secret-store", signedOut: true }))
+    ctx.host.fs.writeText(
+      "~/AppData/Roaming/Cursor/auth.dpapi",
+      JSON.stringify({ version: 1, dpapi: "AQAAANCMnd8=" }),
+    )
+    mockApi(ctx)
+
+    const plugin = await loadPlugin()
+    expect(() => plugin.probe(ctx)).toThrow(/encrypted.*agent login/)
+    expect(ctx.host.crypto.unprotectDpapi).not.toHaveBeenCalled()
+
+    // Unsupported auth.dpapi version skips unprotectDpapi too
+    const ctx2 = makeCtx()
+    mockStateDb(ctx2, { "cursorAuth/accessToken": CIPHERTEXT, "cursorAuth/refreshToken": CIPHERTEXT })
+    ctx2.host.fs.writeText(CLI_AUTH_PATH, JSON.stringify({ storedIn: "os-secret-store" }))
+    ctx2.host.fs.writeText(
+      "~/AppData/Roaming/Cursor/auth.dpapi",
+      JSON.stringify({ version: 2, dpapi: "AQAAANCMnd8=" }),
+    )
+    mockApi(ctx2)
+
+    expect(() => plugin.probe(ctx2)).toThrow(/OS secret store/)
+    expect(ctx2.host.crypto.unprotectDpapi).not.toHaveBeenCalled()
+  })
+
+  it("does not call unprotectDpapi when plaintext auth.json already has tokens", async () => {
+    const ctx = makeCtx()
+    const cliAccess = makeJwt({ exp: 9999999999, sub: "user_plain" })
+    mockStateDb(ctx, { "cursorAuth/accessToken": CIPHERTEXT, "cursorAuth/refreshToken": CIPHERTEXT })
+    writeCliAuth(ctx, cliAccess, makeJwt({ exp: 9999999999 }))
+    ctx.host.fs.writeText(
+      "~/AppData/Roaming/Cursor/auth.dpapi",
+      JSON.stringify({ version: 1, dpapi: "AQAAANCMnd8=" }),
+    )
+    mockApi(ctx)
+
+    const plugin = await loadPlugin()
+    plugin.probe(ctx)
+    expect(ctx.host.crypto.unprotectDpapi).not.toHaveBeenCalled()
+  })
+
   describe("team pool vs personal cap and unified accounts (#1661, #1693)", () => {
     it("pairs team pool remaining with pooled spend instead of personal spend (#1661)", async () => {
       const ctx = makeCtx()

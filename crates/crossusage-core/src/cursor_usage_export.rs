@@ -856,6 +856,15 @@ struct CliAuth {
     refresh: Option<String>,
 }
 
+/// Result of reading the Cursor CLI's `auth.json` (and sibling `auth.dpapi` on Windows).
+#[derive(Debug, PartialEq, Eq)]
+enum CliAuthRead {
+    Tokens(CliAuth),
+    /// `auth.json` reports `{"storedIn": "os-secret-store"}` but tokens could not be decrypted/read.
+    OsSecretStoreUnreadable,
+    None,
+}
+
 fn parse_cli_auth(text: &str) -> Option<CliAuth> {
     let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let pick = |key: &str| {
@@ -872,9 +881,59 @@ fn parse_cli_auth(text: &str) -> Option<CliAuth> {
     Some(CliAuth { access, refresh })
 }
 
-fn read_cli_auth_file() -> Option<CliAuth> {
-    let path = crate::cursor_paths::resolve_cursor_cli_auth_file()?;
-    parse_cli_auth(&std::fs::read_to_string(path).ok()?)
+fn read_cli_auth_from_path_with(
+    auth_json_path: &std::path::Path,
+    allow_dpapi: bool,
+    unprotect: impl FnOnce(&str) -> std::result::Result<String, String>,
+) -> CliAuthRead {
+    let Ok(text) = std::fs::read_to_string(auth_json_path) else {
+        return CliAuthRead::None;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+    else {
+        return CliAuthRead::None;
+    };
+    if v.get("signedOut").and_then(|b| b.as_bool()) == Some(true) {
+        return CliAuthRead::None;
+    }
+    if let Some(tokens) = parse_cli_auth(&text) {
+        return CliAuthRead::Tokens(tokens);
+    }
+    let stored_in = v
+        .get("storedIn")
+        .and_then(|s| s.as_str())
+        .map(str::trim);
+    if stored_in != Some("os-secret-store") {
+        return CliAuthRead::None;
+    }
+    if !allow_dpapi {
+        return CliAuthRead::OsSecretStoreUnreadable;
+    }
+    let dpapi_path = auth_json_path.with_file_name("auth.dpapi");
+    let Ok(dpapi_text) = std::fs::read_to_string(&dpapi_path) else {
+        return CliAuthRead::OsSecretStoreUnreadable;
+    };
+    let Ok(b64) = crate::windows_dpapi::parse_cursor_dpapi_envelope_b64(&dpapi_text) else {
+        return CliAuthRead::OsSecretStoreUnreadable;
+    };
+    let Ok(decrypted_json) = unprotect(&b64) else {
+        return CliAuthRead::OsSecretStoreUnreadable;
+    };
+    match parse_cli_auth(&decrypted_json) {
+        Some(tokens) => CliAuthRead::Tokens(tokens),
+        None => CliAuthRead::OsSecretStoreUnreadable,
+    }
+}
+
+fn read_cli_auth_file() -> CliAuthRead {
+    let Some(path) = crate::cursor_paths::resolve_cursor_cli_auth_file() else {
+        return CliAuthRead::None;
+    };
+    read_cli_auth_from_path_with(
+        &path,
+        cfg!(windows),
+        crate::windows_dpapi::unprotect_current_user_b64_utf8,
+    )
 }
 
 /// Pick which tokens to use. The desktop app's own tokens win when they are readable.
@@ -894,6 +953,7 @@ fn choose_auth_tokens(
 }
 
 const ENCRYPTED_AUTH_MESSAGE: &str = "Cursor keeps its sign-in encrypted, which CrossUsage cannot read. Run `agent login` (Cursor CLI), then try again.";
+const OS_SECRET_STORE_AUTH_MESSAGE: &str = "Cursor CLI keeps its sign-in in the OS secret store (auth.dpapi / keyring), which CrossUsage could not decrypt. Check your OS user session or add the account manually in Settings.";
 
 fn resolve_cursor_access_token(
     plugin_id: &str,
@@ -932,12 +992,23 @@ fn resolve_cursor_access_token(
         .iter()
         .any(|v| v.as_deref().is_some_and(crate::cursor_paths::is_encrypted_auth_value));
     // The CLI login is the stable app's; Nightly keeps using its own state DB only.
-    let cli = (crate::cursor_paths::CursorInstall::from_plugin_id(plugin_id)
-        == Some(crate::cursor_paths::CursorInstall::Stable))
-    .then(read_cli_auth_file)
-    .flatten();
+    let cli_read = if crate::cursor_paths::CursorInstall::from_plugin_id(plugin_id)
+        == Some(crate::cursor_paths::CursorInstall::Stable)
+    {
+        read_cli_auth_file()
+    } else {
+        CliAuthRead::None
+    };
+    let (cli, cli_os_secret_store_unreadable) = match cli_read {
+        CliAuthRead::Tokens(tokens) => (Some(tokens), false),
+        CliAuthRead::OsSecretStoreUnreadable => (None, true),
+        CliAuthRead::None => (None, false),
+    };
 
     let Some(auth) = choose_auth_tokens(db_access, db_refresh, cli) else {
+        if cli_os_secret_store_unreadable {
+            bail!("{OS_SECRET_STORE_AUTH_MESSAGE}");
+        }
         if db_has_ciphertext {
             bail!("{ENCRYPTED_AUTH_MESSAGE}");
         }
@@ -1048,6 +1119,84 @@ mod auth_selection_tests {
         };
         let err = resolve_cursor_access_token("cursor", None, Some(&empty)).unwrap_err();
         assert!(err.to_string().contains("Re-authenticate"));
+    }
+
+    #[test]
+    fn reads_windows_auth_dpapi_when_auth_json_marks_os_secret_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth_json = dir.path().join("auth.json");
+        let auth_dpapi = dir.path().join("auth.dpapi");
+        std::fs::write(&auth_json, r#"{"storedIn":"os-secret-store"}"#).unwrap();
+        std::fs::write(&auth_dpapi, r#"{"version":1,"dpapi":"AQAAANCM"}"#).unwrap();
+
+        let got = read_cli_auth_from_path_with(&auth_json, true, |b64| {
+            assert_eq!(b64, "AQAAANCM");
+            Ok(r#"{"accessToken":"dpapi-a","refreshToken":"dpapi-r"}"#.to_string())
+        });
+        assert_eq!(
+            got,
+            CliAuthRead::Tokens(CliAuth {
+                access: s("dpapi-a"),
+                refresh: s("dpapi-r"),
+            })
+        );
+    }
+
+    #[test]
+    fn cli_auth_dpapi_edge_cases_handle_signed_out_missing_and_decrypt_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auth_json = dir.path().join("auth.json");
+        let auth_dpapi = dir.path().join("auth.dpapi");
+
+        // signedOut: true ignores auth.dpapi completely.
+        std::fs::write(&auth_json, r#"{"storedIn":"os-secret-store","signedOut":true}"#).unwrap();
+        std::fs::write(&auth_dpapi, r#"{"version":1,"dpapi":"AQAAANCM"}"#).unwrap();
+        let mut called = false;
+        let got = read_cli_auth_from_path_with(&auth_json, true, |_| {
+            called = true;
+            Ok(r#"{"accessToken":"nope"}"#.to_string())
+        });
+        assert_eq!(got, CliAuthRead::None);
+        assert!(!called);
+
+        // Plaintext auth.json wins without touching auth.dpapi.
+        std::fs::write(&auth_json, r#"{"accessToken":"plain-a"}"#).unwrap();
+        let got = read_cli_auth_from_path_with(&auth_json, true, |_| {
+            called = true;
+            Ok(r#"{"accessToken":"dpapi-a"}"#.to_string())
+        });
+        assert_eq!(
+            got,
+            CliAuthRead::Tokens(CliAuth { access: s("plain-a"), refresh: None })
+        );
+        assert!(!called);
+
+        // Decrypt failure reports OsSecretStoreUnreadable.
+        std::fs::write(&auth_json, r#"{"storedIn":"os-secret-store"}"#).unwrap();
+        let got = read_cli_auth_from_path_with(&auth_json, true, |_| {
+            Err("CryptUnprotectData failed".to_string())
+        });
+        assert_eq!(got, CliAuthRead::OsSecretStoreUnreadable);
+
+        // Unsupported version skips decryptor and reports OsSecretStoreUnreadable.
+        std::fs::write(&auth_dpapi, r#"{"version":2,"dpapi":"AQAAANCM"}"#).unwrap();
+        let got = read_cli_auth_from_path_with(&auth_json, true, |_| {
+            called = true;
+            Ok(r#"{"accessToken":"nope"}"#.to_string())
+        });
+        assert_eq!(got, CliAuthRead::OsSecretStoreUnreadable);
+        assert!(!called);
+
+        // Missing auth.dpapi or non-Windows (allow_dpapi=false) reports OsSecretStoreUnreadable.
+        std::fs::remove_file(&auth_dpapi).unwrap();
+        assert_eq!(
+            read_cli_auth_from_path_with(&auth_json, true, |_| Ok(String::new())),
+            CliAuthRead::OsSecretStoreUnreadable
+        );
+        assert_eq!(
+            read_cli_auth_from_path_with(&auth_json, false, |_| Ok(String::new())),
+            CliAuthRead::OsSecretStoreUnreadable
+        );
     }
 }
 
