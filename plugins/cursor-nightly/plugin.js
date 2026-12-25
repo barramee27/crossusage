@@ -214,12 +214,16 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
   // Cursor 3.2x+ keeps the desktop app's own tokens encrypted in state.vscdb as
   // "cursor-safe-storage:v1:<base64>" (Electron safeStorage). That is ciphertext, not a
   // token: sent to the API it is rejected as "not logged in". `agent login` (Cursor CLI)
-  // writes plaintext tokens to <app data>/Cursor/auth.json (or ~/.config/cursor/auth.json
-  // on case-sensitive Linux) instead, so use that.
+  // writes tokens to <app data>/Cursor/auth.json (or ~/.config/cursor/auth.json on
+  // case-sensitive Linux). On Windows (Cursor CLI 2026.11.22+), auth.json holds
+  // {"storedIn":"os-secret-store"} and the tokens live in sibling auth.dpapi
+  // ({"version":1,"dpapi":"<base64>"}, CurrentUser DPAPI, no entropy).
   const ENCRYPTED_AUTH_PREFIX = "cursor-safe-storage:"
   const CLI_AUTH_FILES = ["Cursor/auth.json", "cursor/auth.json"]
   const ENCRYPTED_AUTH_MESSAGE =
     "Cursor keeps its sign-in encrypted, which CrossUsage cannot read. Run `agent login` (Cursor CLI), then refresh."
+  const OS_SECRET_STORE_AUTH_MESSAGE =
+    "Cursor CLI keeps its sign-in in the OS secret store (auth.dpapi / keyring), which CrossUsage could not decrypt. Check your OS user session or add the account manually in Settings."
 
   function isEncryptedAuthValue(value) {
     return typeof value === "string" && value.trim().indexOf(ENCRYPTED_AUTH_PREFIX) === 0
@@ -237,6 +241,44 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
       : ENCRYPTED_AUTH_MESSAGE
   }
 
+  function parseCliTokensObject(parsed) {
+    if (!parsed || typeof parsed !== "object") return null
+    const accessToken = typeof parsed.accessToken === "string" ? parsed.accessToken.trim() : ""
+    const refreshToken = typeof parsed.refreshToken === "string" ? parsed.refreshToken.trim() : ""
+    if (!accessToken && !refreshToken) return null
+    return { accessToken: accessToken || null, refreshToken: refreshToken || null }
+  }
+
+  function stripUtf8Bom(text) {
+    return typeof text === "string" ? text.replace(/^\uFEFF/, "") : ""
+  }
+
+  function readCliAuthDpapi(ctx, authJsonPath) {
+    const dpapiPath = String(authJsonPath || "").replace(/auth\.json$/i, "auth.dpapi")
+    if (!dpapiPath || dpapiPath === authJsonPath) return null
+    if (!ctx.host.fs || typeof ctx.host.fs.exists !== "function" || !ctx.host.fs.exists(dpapiPath)) {
+      return null
+    }
+    if (!ctx.host.crypto || typeof ctx.host.crypto.unprotectDpapi !== "function") {
+      return null
+    }
+    try {
+      const envelope = ctx.util.tryParseJson(stripUtf8Bom(ctx.host.fs.readText(dpapiPath)))
+      if (!envelope || typeof envelope !== "object" || envelope.version !== 1) {
+        ctx.host.log.warn("cursor cli auth.dpapi has unsupported envelope shape")
+        return null
+      }
+      const b64 = typeof envelope.dpapi === "string" ? envelope.dpapi.trim() : ""
+      if (!b64) return null
+      const plaintext = ctx.host.crypto.unprotectDpapi(b64)
+      const parsed = ctx.util.tryParseJson(stripUtf8Bom(plaintext))
+      return parseCliTokensObject(parsed)
+    } catch (e) {
+      ctx.host.log.warn("cursor cli auth.dpapi decrypt failed: " + String(e))
+      return null
+    }
+  }
+
   function readCliAuthFile(ctx) {
     if (isNightly(ctx)) return null
     try {
@@ -247,12 +289,17 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
         if (path) break
       }
       if (!path) return null
-      const parsed = ctx.util.tryParseJson(ctx.host.fs.readText(path))
+      const parsed = ctx.util.tryParseJson(stripUtf8Bom(ctx.host.fs.readText(path)))
       if (!parsed || typeof parsed !== "object") return null
-      const accessToken = typeof parsed.accessToken === "string" ? parsed.accessToken.trim() : ""
-      const refreshToken = typeof parsed.refreshToken === "string" ? parsed.refreshToken.trim() : ""
-      if (!accessToken && !refreshToken) return null
-      return { accessToken: accessToken || null, refreshToken: refreshToken || null }
+      if (parsed.signedOut === true) return null
+      const direct = parseCliTokensObject(parsed)
+      if (direct) return direct
+      if (typeof parsed.storedIn === "string" && parsed.storedIn.trim() === "os-secret-store") {
+        const dpapiTokens = readCliAuthDpapi(ctx, path)
+        if (dpapiTokens) return dpapiTokens
+        return { osSecretStoreUnreadable: true }
+      }
+      return null
     } catch (e) {
       ctx.host.log.warn("cursor cli auth file read failed: " + String(e))
       return null
@@ -308,7 +355,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
     }
 
     const cliAuth = readCliAuthFile(ctx)
-    if (cliAuth) {
+    if (cliAuth && (cliAuth.accessToken || cliAuth.refreshToken)) {
       return {
         accessToken: cliAuth.accessToken,
         refreshToken: cliAuth.refreshToken,
@@ -321,6 +368,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
       refreshToken: null,
       source: null,
       encryptedAtRest: encryptedAtRest,
+      cliOsSecretStoreUnreadable: !!(cliAuth && cliAuth.osSecretStoreUnreadable),
     }
   }
 
@@ -1847,6 +1895,7 @@ globalThis.__OPENUSAGE_PLUGIN_REGISTRATION_ID__ = "cursor-nightly";
 
     if (!accessToken && !refreshTokenValue) {
       ctx.host.log.error("probe failed: no access or refresh token in sqlite/keychain/cli file")
+      if (authState.cliOsSecretStoreUnreadable) throw OS_SECRET_STORE_AUTH_MESSAGE
       if (authState.encryptedAtRest) throw encryptedAuthMessage(ctx)
       throw "Not logged in. " + LOGIN_HINT
     }

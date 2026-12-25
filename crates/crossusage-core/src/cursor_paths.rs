@@ -45,11 +45,24 @@ fn expand_home(path: &str) -> PathBuf {
 }
 
 fn platform_roots() -> Vec<PathBuf> {
-    vec![
+    let mut roots = Vec::with_capacity(4);
+    #[cfg(windows)]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let trimmed = appdata.trim();
+        if !trimmed.is_empty() {
+            roots.push(PathBuf::from(trimmed));
+        }
+    }
+    for candidate in [
         expand_home("~/.config"),
         expand_home("~/Library/Application Support"),
         expand_home("~/AppData/Roaming"),
-    ]
+    ] {
+        if !roots.iter().any(|existing| existing == &candidate) {
+            roots.push(candidate);
+        }
+    }
+    roots
 }
 
 /// `state.vscdb` for one install only (stable **or** nightly — never merged).

@@ -89,6 +89,9 @@ export const makeCtx = () => {
         }),
         sha256Hex: vi.fn((text) => crypto.createHash("sha256").update(String(text)).digest("hex")),
         sha1Hex: vi.fn((text) => crypto.createHash("sha1").update(String(text)).digest("hex")),
+        unprotectDpapi: vi.fn(() => {
+          throw new Error("Windows DPAPI is only available on Windows")
+        }),
       },
       sqlite: {
         query: vi.fn(() => "[]"),

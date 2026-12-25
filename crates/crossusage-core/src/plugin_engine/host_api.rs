@@ -1222,6 +1222,17 @@ fn inject_crypto<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> rquickjs::Result<()
         })?,
     )?;
 
+    crypto_obj.set(
+        "unprotectDpapi",
+        Function::new(
+            ctx.clone(),
+            move |ctx_inner: Ctx<'_>, b64: String| -> rquickjs::Result<String> {
+                crate::windows_dpapi::unprotect_current_user_b64_utf8(&b64)
+                    .map_err(|e| Exception::throw_message(&ctx_inner, &e))
+            },
+        )?,
+    )?;
+
     host.set("crypto", crypto_obj)?;
     Ok(())
 }
@@ -4029,6 +4040,38 @@ mod tests {
             assert_eq!(
                 result,
                 "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+            );
+        });
+    }
+
+    #[test]
+    fn crypto_api_exposes_unprotect_dpapi_and_rejects_invalid_input() {
+        let rt = Runtime::new().expect("runtime");
+        let ctx = Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            let app_data = std::env::temp_dir();
+            inject_host_api(&ctx, "cursor", "cursor", None, &app_data, "0.0.0")
+                .expect("inject host api");
+            let result: String = ctx
+                .eval(
+                    r#"
+                    (function() {
+                        if (typeof __openusage_ctx.host.crypto.unprotectDpapi !== "function") {
+                            return "missing";
+                        }
+                        try {
+                            __openusage_ctx.host.crypto.unprotectDpapi("not!base64");
+                            return "unexpected-success";
+                        } catch (e) {
+                            return String(e);
+                        }
+                    })()
+                    "#,
+                )
+                .expect("js unprotectDpapi");
+            assert!(
+                result.contains("invalid base64"),
+                "expected invalid base64 error, got: {result}"
             );
         });
     }
